@@ -67,3 +67,24 @@ To boot it in QEMU instead: `scripts/22-run-qemu.sh build/aios.img`. To connect 
 3. Try a real model endpoint, and tune the system prompt and tool descriptions on real plans.
 4. Build with a Debian userland and Firefox if the mirrors become reachable, as the plan originally specified.
 5. T9: voice (push-to-talk, whisper.cpp, Piper).
+
+## Refine pass (Dec 17, branch `refine`)
+
+Built from source again (Linux 6.18.68 from the GitHub mirror, llama.cpp
+b11968), booted in QEMU (TCG, no KVM), measured, fixed. Concepts behind each
+change: `CONCEPTS.md`.
+
+| Found | Fix | Measured |
+|---|---|---|
+| The agent daemon never started on a fresh data partition since the Nov 3 user folders: systemd-tmpfiles refused the walk `/var/lib/aios` (aiosd) → `user` (aios) as an "unsafe path transition", exit 73, so the palette had no agent | `/var/lib/aios` is now `root:aiosd 0775`; `boot_test.py` now checks `systemctl is-active aiosd` | aiosd active in the VM, boot test passes |
+| Every palette keypress allocated a 640×2000 scratch image and redrew the panel | panel drawn once per height and theme (`PaletteCache`) | host p50 3.88 → 0.15 ms per key (p99 5.41 → 0.26) |
+| Every keypress re-sent the wallpaper, top bar, edge and status (8.3 MB for the wallpaper alone) | a surface whose pixels did not change is not committed | VM keypress to frame p50 127.4 → 32.6 ms, p90 141.4 → 38.2, p99 342.6 → 157.5 (269 keys each, `tests/latency/keypress_vm.py`, `tests/evidence/REFINE/`) |
+| An *Ask* approval waited forever | expires after 300 s; the step fails and its card goes away | broker and shell tests |
+| The audit log could be edited without a trace | each line carries the SHA-256 of the line before; rotation at 4 MiB keeps the chain | test: an edited or deleted line is found; decide p50 2.3 µs on the host |
+| `fs.read` checked a path, then opened it (race), and a named pipe could hang it | open first, check the opened file via `/proc/self/fd`, `O_NONBLOCK` | actions tests |
+| `cargo fmt --check` failed on the Nov 3 branch | formatted | `./check.sh` passes |
+
+Not in this image: Firefox, the Instrument Serif font and a built-in model
+(fetched by hand, docs/DOWNLOADS.md; huggingface.co is blocked here), and the
+patched labwc (its build packages are not in `01-install-tools.sh`). So T5's
+browser step fails in this image, as expected.

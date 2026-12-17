@@ -1,5 +1,5 @@
 $ uname -r
-6.18.58
+6.18.68
 => PASS
 
 $ systemctl is-active aios-session
@@ -7,7 +7,7 @@ active
 => PASS
 
 $ pgrep -x labwc
-227
+221
 => PASS
 
 $ findmnt -n -o FSTYPE,OPTIONS /
@@ -18,8 +18,12 @@ $ findmnt -n -o SOURCE,FSTYPE /var/lib/aios
 /dev/vda3 ext4
 => PASS
 
-$ stat -c %U /var/lib/aios/notes
-aios
+$ stat -c %U:%G /var/lib/aios/notes
+aiosd:aios
+=> PASS
+
+$ sleep 5; systemctl is-active aiosd
+active
 => PASS
 
 $ touch /usr/x 2>&1; echo rc=$?

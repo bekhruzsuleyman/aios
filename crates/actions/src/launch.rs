@@ -103,7 +103,14 @@ pub struct SessionPaths<'a> {
 }
 
 /// The folders of the user's files that apps see in their home.
-pub const USER_FOLDERS: [&str; 6] = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"];
+pub const USER_FOLDERS: [&str; 6] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Music",
+    "Pictures",
+    "Videos",
+];
 
 /// The full bubblewrap command line for a validated request.
 pub fn sandbox_argv(req: &LaunchRequest, s: &SessionPaths) -> Vec<String> {
@@ -294,7 +301,10 @@ mod tests {
         assert!(joined.contains("--unshare-pid"));
         assert!(!joined.contains("/run/aios"));
         // Of the data partition, only the user's folders are visible.
-        let data: Vec<&String> = argv.iter().filter(|a| a.starts_with("/var/lib/aios")).collect();
+        let data: Vec<&String> = argv
+            .iter()
+            .filter(|a| a.starts_with("/var/lib/aios"))
+            .collect();
         assert_eq!(data.len(), USER_FOLDERS.len());
         assert!(data.iter().all(|a| a.starts_with("/var/lib/aios/user/")));
         assert!(joined.contains(

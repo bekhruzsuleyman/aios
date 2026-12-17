@@ -45,6 +45,17 @@ Router commands made **0** model requests; the three free-form requests made
 3 (two planning rounds and one tool-less answer round), counted from the mock
 AI's request log.
 
+## Keypress to frame, before and after the refine pass (Dec 17)
+
+Command: `python3 tests/latency/keypress_vm.py OUT.json` (test image, TCG,
+268 keys typed and erased in the palette; same image, only `aiosd` and
+`aios-shell` swapped). Evidence: `tests/evidence/REFINE/`.
+
+| Build | Keys | p50 | p90 | p99 | Max |
+|---|---|---|---|---|---|
+| Nov 3 (c2e4790) | 269 | 127.4 ms | 141.4 ms | 342.6 ms | 411.9 ms |
+| refine | 269 | 32.6 ms | 38.2 ms | 157.5 ms | 252.8 ms |
+
 ## Stop latency (T7)
 
 Command: `python3 tests/injection/run_in_vm.py` (test image, TCG). The client

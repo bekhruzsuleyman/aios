@@ -275,6 +275,7 @@ dependencies = [
  "actions",
  "protocol",
  "reqwest",
+ "ring",
  "serde_json",
  "tokio",
  "tracer",

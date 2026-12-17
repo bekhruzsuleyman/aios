@@ -33,6 +33,9 @@ def main():
             "findmnt -n -o FSTYPE,OPTIONS /": lambda o: o.startswith("erofs") and "ro" in o.split()[1].split(","),
             "findmnt -n -o SOURCE,FSTYPE /var/lib/aios": lambda o: "ext4" in o,
             "stat -c %U:%G /var/lib/aios/notes": lambda o: o == "aiosd:aios",
+            # The agent daemon must be up (it was not on the Nov 3 build:
+            # systemd-tmpfiles refused the data folder layout).
+            "sleep 5; systemctl is-active aiosd": lambda o: o == "active",
             "touch /usr/x 2>&1; echo rc=$?": lambda o: "Read-only file system" in o,
         }
         # labwc may still be starting under emulation.

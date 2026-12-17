@@ -50,6 +50,9 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Approval {
     pub task_id: String,
+    /// The step it is for: its card goes when that step fails (the
+    /// approval expired or the task moved on).
+    pub step_id: String,
     /// The plan step asking (what the user reads); `action` and `args` are
     /// shown under it so the exact request is always visible.
     pub title: String,
@@ -214,7 +217,11 @@ pub struct Ui {
 /// find it when typed.
 pub const APPS: [(App, &str, &[&str]); 3] = [
     (App::Browser, "Firefox", &["firefox", "browser", "web"]),
-    (App::Editor, "Text Editor", &["text editor", "editor", "mousepad"]),
+    (
+        App::Editor,
+        "Text Editor",
+        &["text editor", "editor", "mousepad"],
+    ),
     (App::Terminal, "Terminal", &["terminal", "console", "foot"]),
 ];
 
@@ -385,6 +392,8 @@ impl Ui {
                 self.set_step(step_id, StepState::Done, Some(summary))
             }
             Event::StepFailed { step_id, reason } => {
+                self.approvals
+                    .retain(|a| !(a.task_id == msg.task_id && &a.step_id == step_id));
                 self.set_step(step_id, StepState::Failed, Some(reason))
             }
             Event::ApprovalNeeded {
@@ -395,6 +404,7 @@ impl Ui {
                 risk,
             } => self.approvals.push_back(Approval {
                 task_id: msg.task_id.clone(),
+                step_id: step_id.clone(),
                 title: self
                     .plan
                     .iter()
@@ -843,15 +853,7 @@ pub fn draw_topbar(ui: &Ui, text: &mut Text, width: u32, unix_secs: u64) -> (Pix
                     _ => th.ok,
                 };
                 gfx::circle(&mut pm, x + 3.0, cy, 3.0, dot);
-                text.draw(
-                    &mut pm,
-                    BRAND,
-                    x + 14.0,
-                    cy - 7.0,
-                    brand,
-                    th.text_dim,
-                    None,
-                );
+                text.draw(&mut pm, BRAND, x + 14.0, cy - 7.0, brand, th.text_dim, None);
             }
             Item::Ask => {
                 gfx::outline(&mut pm, x, chip_y, *w, chip_h, chip_h / 2.0, hair, th.panel);
@@ -955,41 +957,81 @@ fn unreachable_pixmap() -> Pixmap {
     }
 }
 
-/// The palette card. Returns the pixmap (card plus shadow margin), its
-/// clickable areas, and the caret position for the input field.
+/// What the palette keeps between frames: the card background (shadow,
+/// border and fill) for the last height and theme, and that height.
+/// Drawing the background is ten anti-aliased rounded fills over the whole
+/// card, and most keystrokes keep the card the same height, so each frame
+/// copies the cached background and draws only the contents on top.
+#[derive(Default)]
+pub struct PaletteCache {
+    last_h: u32,
+    panel: Option<(u32, bool, Pixmap)>,
+}
+
+impl PaletteCache {
+    /// The background for a card of `total_h` pixels, drawn once per
+    /// height and theme.
+    fn background(&mut self, total_h: u32, th: &Theme) -> Pixmap {
+        let fresh = !matches!(&self.panel, Some((h, d, _)) if *h == total_h && *d == th.dark);
+        if fresh {
+            let mut pm =
+                Pixmap::new(PALETTE_WIDTH, total_h.max(1)).unwrap_or_else(unreachable_pixmap);
+            let card_w = PALETTE_WIDTH as f32 - 2.0 * MARGIN;
+            let card_h = total_h as f32 - 2.0 * MARGIN;
+            gfx::panel(&mut pm, MARGIN, MARGIN, card_w, card_h, 24.0, th, 22.0);
+            self.panel = Some((total_h, th.dark, pm));
+        }
+        match &self.panel {
+            Some((_, _, pm)) => pm.clone(),
+            None => unreachable_pixmap(),
+        }
+    }
+}
+
+/// The palette card. Returns the pixmap (card plus shadow margin) and its
+/// clickable areas. Tests and previews use this; the shell keeps a
+/// `PaletteCache` and calls `draw_palette_cached`.
+#[cfg(test)]
 pub fn draw_palette(ui: &Ui, text: &mut Text) -> (Pixmap, Vec<Area>) {
+    draw_palette_cached(ui, text, &mut PaletteCache::default())
+}
+
+/// The palette card, drawn onto the cached background. The card height
+/// is only known after its contents are laid out, so the contents are
+/// drawn at the last frame's height; if the height changed (a line
+/// wrapped, a plan arrived) they are drawn once more at the new height.
+pub fn draw_palette_cached(
+    ui: &Ui,
+    text: &mut Text,
+    cache: &mut PaletteCache,
+) -> (Pixmap, Vec<Area>) {
     let th = ui.theme();
     let card_w = PALETTE_WIDTH as f32 - 2.0 * MARGIN;
     let inner_w = card_w - 2.0 * PAD;
-    let mut content = Pixmap::new(PALETTE_WIDTH, 2000).unwrap_or_else(unreachable_pixmap);
-    let mut areas = Vec::new();
     let x0 = MARGIN + PAD;
-    let mut y = MARGIN + PAD;
-
-    match ui.panel {
-        Panel::Setup => y = draw_setup(ui, text, &mut content, &mut areas, x0, y, inner_w, &th),
-        Panel::Wifi => y = draw_wifi(ui, text, &mut content, &mut areas, x0, y, inner_w, &th),
-        _ => y = draw_ask(ui, text, &mut content, &mut areas, x0, y, inner_w, &th),
+    let mut total_h = cache.last_h.max(1);
+    let mut out = None;
+    // Two passes at most: the second runs at the height the first measured.
+    for _ in 0..3 {
+        let mut pm = cache.background(total_h, &th);
+        let mut areas = Vec::new();
+        let y0 = MARGIN + PAD;
+        let y = match ui.panel {
+            Panel::Setup => draw_setup(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
+            Panel::Wifi => draw_wifi(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
+            _ => draw_ask(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
+        };
+        let card_h = (y - MARGIN + PAD - 8.0).ceil();
+        let want = (card_h + 2.0 * MARGIN).ceil().max(1.0) as u32;
+        let done = want == total_h;
+        out = Some((pm, areas));
+        total_h = want;
+        if done {
+            break;
+        }
     }
-    let card_h = (y - MARGIN + PAD - 8.0).ceil();
-    let total_h = (card_h + 2.0 * MARGIN).ceil() as u32;
-    let mut pm = Pixmap::new(PALETTE_WIDTH, total_h).unwrap_or_else(unreachable_pixmap);
-    gfx::panel(&mut pm, MARGIN, MARGIN, card_w, card_h, 24.0, &th, 22.0);
-    if let Some(sub) = content.clone_rect(
-        tiny_skia::IntRect::from_xywh(0, 0, PALETTE_WIDTH, total_h).unwrap_or_else(|| {
-            tiny_skia::IntRect::from_xywh(0, 0, 1, 1).unwrap_or_else(|| std::process::abort())
-        }),
-    ) {
-        pm.draw_pixmap(
-            0,
-            0,
-            sub.as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            tiny_skia::Transform::identity(),
-            None,
-        );
-    }
-    (pm, areas)
+    cache.last_h = total_h;
+    out.unwrap_or_else(|| (unreachable_pixmap(), Vec::new()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,15 +1096,39 @@ fn draw_ask(
         let row_h = 34.0;
         for (i, (_, name)) in apps.iter().enumerate() {
             if i == sel {
-                gfx::rounded(pm, x0 - 8.0, y, w + 16.0, row_h, 9.0, gfx::with_alpha(th.text, 0.06));
+                gfx::rounded(
+                    pm,
+                    x0 - 8.0,
+                    y,
+                    w + 16.0,
+                    row_h,
+                    9.0,
+                    gfx::with_alpha(th.text, 0.06),
+                );
             }
             // A tile with the app's initial stands in for an icon.
             let tile = 22.0;
             let ty = y + (row_h - tile) / 2.0;
-            gfx::rounded(pm, x0, ty, tile, tile, 6.0, gfx::with_alpha(th.accent, 0.16));
+            gfx::rounded(
+                pm,
+                x0,
+                ty,
+                tile,
+                tile,
+                6.0,
+                gfx::with_alpha(th.accent, 0.16),
+            );
             let initial = &name[..1];
             let iw = text.measure(initial, row.medium(), None).0;
-            text.draw(pm, initial, x0 + (tile - iw) / 2.0, ty + 3.0, row.medium(), th.accent, None);
+            text.draw(
+                pm,
+                initial,
+                x0 + (tile - iw) / 2.0,
+                ty + 3.0,
+                row.medium(),
+                th.accent,
+                None,
+            );
             text.draw(pm, name, x0 + tile + 12.0, y + 8.0, row, th.text, None);
             if i == sel {
                 let k = "enter";
@@ -1659,6 +1725,55 @@ mod tests {
         }
     }
 
+    /// Keypress-to-pixels cost of the palette, without Wayland: every
+    /// keystroke redraws the palette card and converts it to ARGB, as
+    /// `App::draw` does. Run with
+    /// `cargo test --release -p aios-shell bench_palette -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_palette_keypress() {
+        let mut text = Text::new();
+        let mut ui = Ui::new();
+        ui.link = Link::Online { ai: Some(true) };
+        ui.toggle_palette();
+        let line = "search the web for wayland layer shell examples and save a note";
+        let mut t = Vec::new();
+        let mut argb = Vec::new();
+        let mut cache = PaletteCache::default();
+        for round in 0..6 {
+            if round > 0 {
+                for _ in 0..line.chars().count() {
+                    ui.key(Key::Backspace);
+                }
+            }
+            for c in line.chars() {
+                ui.key(Key::Text(c.to_string()));
+                let t0 = std::time::Instant::now();
+                let (pm, _) = draw_palette_cached(&ui, &mut text, &mut cache);
+                argb.resize(pm.data().len(), 0);
+                gfx::to_argb(&pm, &mut argb);
+                if round > 0 {
+                    t.push(t0.elapsed().as_nanos() as u64);
+                }
+            }
+        }
+        t.sort_unstable();
+        let p = |q: f64| t[((t.len() - 1) as f64 * q) as usize] as f64 / 1e6;
+        let t0 = std::time::Instant::now();
+        for _ in 0..50 {
+            let _ = draw_topbar(&ui, &mut text, 1920, 1_700_000_000);
+        }
+        let bar = t0.elapsed().as_secs_f64() * 1e3 / 50.0;
+        println!(
+            "palette keypress n={} p50 {:.2} ms p90 {:.2} ms p99 {:.2} ms | topbar 1920px {:.2} ms",
+            t.len(),
+            p(0.5),
+            p(0.9),
+            p(0.99),
+            bar
+        );
+    }
+
     #[test]
     fn submit_plan_approval_result() {
         let mut ui = Ui::new();
@@ -1736,6 +1851,39 @@ mod tests {
         assert_eq!(ui.plan[0].state, StepState::Done);
         assert_eq!(ui.narration, "Terminal is open.");
         assert!(ui.activity().is_none());
+    }
+
+    #[test]
+    fn expired_approval_card_goes_away() {
+        let mut ui = Ui::new();
+        ui.toggle_palette();
+        typed(&mut ui, "open terminal and browser");
+        ui.key(Key::Enter);
+        ui.started(Ok("t".into()));
+        for (seq, step) in [(0, "s1"), (1, "s2")] {
+            ui.apply(&ev(
+                "t",
+                seq,
+                Event::ApprovalNeeded {
+                    approval_id: format!("a-{step}"),
+                    step_id: step.into(),
+                    action: "app.launch".into(),
+                    args: json!({"name": "terminal"}),
+                    risk: Risk::Ask,
+                },
+            ));
+        }
+        assert_eq!(ui.approvals.len(), 2);
+        ui.apply(&ev(
+            "t",
+            2,
+            Event::StepFailed {
+                step_id: "s1".into(),
+                reason: "no answer within 300 s, so it was not run".into(),
+            },
+        ));
+        assert_eq!(ui.approvals.len(), 1);
+        assert_eq!(ui.approvals[0].step_id, "s2");
     }
 
     #[test]
@@ -2049,7 +2197,10 @@ mod preview {
             ui.key(Key::Text(c.to_string()));
         }
         assert_eq!(ui.apps(), vec![(App::Terminal, "Terminal")]);
-        assert_eq!(ui.key(Key::Enter), vec![Command::Launch(App::Terminal), Command::Redraw]);
+        assert_eq!(
+            ui.key(Key::Enter),
+            vec![Command::Launch(App::Terminal), Command::Redraw]
+        );
         assert_eq!(ui.panel, Panel::Hidden);
         // Text that names no app is a request for the agent.
         ui.toggle_palette();

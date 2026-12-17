@@ -38,7 +38,10 @@ pub fn route(text: &str) -> Option<Routed> {
     }
     // Several requests in one ("… and …", "…, then …") are for the AI.
     let lower = t.to_lowercase();
-    if [" and ", " then ", ", "].iter().any(|sep| lower.contains(sep)) {
+    if [" and ", " then ", ", "]
+        .iter()
+        .any(|sep| lower.contains(sep))
+    {
         return None;
     }
     if let Some(rest) = strip_prefix_ci(t, "open ") {

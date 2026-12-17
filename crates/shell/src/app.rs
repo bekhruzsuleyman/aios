@@ -76,6 +76,10 @@ struct Surface {
     dirty: bool,
     frame_pending: bool,
     areas: Vec<Area>,
+    /// The pixels last committed to this surface; `None` until the first
+    /// commit and after every configure. A redraw that would commit the
+    /// same pixels again is skipped (see `draw`).
+    shown: Option<Pixmap>,
 }
 
 pub struct Paths {
@@ -99,6 +103,8 @@ struct App {
     text: Text,
     client: Client,
     backdrop: Option<(u32, u32, bool, Pixmap)>,
+    /// The palette card background, kept between keystrokes.
+    palette_cache: ui::PaletteCache,
     /// Keypress waiting for its frame to be shown (keypress-to-frame trace).
     key_at: Option<Instant>,
     tracer: Tracer,
@@ -162,6 +168,7 @@ pub fn run(
         text: Text::new(),
         client,
         backdrop: None,
+        palette_cache: ui::PaletteCache::default(),
         key_at: None,
         tracer: Tracer::new(),
         last_minute: 0,
@@ -273,6 +280,7 @@ impl App {
             dirty: true,
             frame_pending: false,
             areas: Vec::new(),
+            shown: None,
         });
     }
 
@@ -462,6 +470,11 @@ impl App {
                 if fresh {
                     let _t = self.tracer.stage("backdrop_render");
                     self.backdrop = gfx::backdrop(w, h, dark).map(|p| (w, h, dark, p));
+                } else if self.surfaces[i].shown.is_some() {
+                    // Same size and theme as the committed wallpaper: the
+                    // compositor still has it, so there is nothing to send.
+                    self.surfaces[i].dirty = false;
+                    return;
                 }
                 match &self.backdrop {
                     Some((_, _, _, p)) => (p.clone(), Vec::new()),
@@ -475,7 +488,8 @@ impl App {
             },
             Kind::Status => (ui::draw_status(&self.ui, &mut self.text), Vec::new()),
             Kind::Palette => {
-                let (p, areas) = ui::draw_palette(&self.ui, &mut self.text);
+                let (p, areas) =
+                    ui::draw_palette_cached(&self.ui, &mut self.text, &mut self.palette_cache);
                 if p.height() != h {
                     // Ask for the new size; draw again after the configure.
                     let s = &mut self.surfaces[i];
@@ -488,6 +502,23 @@ impl App {
                 (p, areas)
             }
         };
+        // Every UI change marks every surface dirty; most of them redraw to
+        // the same pixels (the top bar while typing in the palette). Those
+        // are not converted, copied to shared memory or re-composited.
+        let same = |old: &Pixmap| {
+            old.width() == pixmap.width()
+                && old.height() == pixmap.height()
+                && old.data() == pixmap.data()
+        };
+        let s = &mut self.surfaces[i];
+        if kind != Kind::Backdrop && s.shown.as_ref().is_some_and(same) && s.areas == areas {
+            s.dirty = false;
+            if kind == Kind::Palette {
+                // Nothing new to show for this keypress.
+                self.key_at = None;
+            }
+            return;
+        }
         let (pw, ph) = (pixmap.width(), pixmap.height());
         let stride = pw as i32 * 4;
         let Ok((buffer, canvas)) =
@@ -523,6 +554,12 @@ impl App {
         s.areas = areas;
         s.dirty = false;
         s.frame_pending = true;
+        // The wallpaper is kept in `self.backdrop`; a 1x1 marker is enough.
+        s.shown = if kind == Kind::Backdrop {
+            Pixmap::new(1, 1)
+        } else {
+            Some(pixmap)
+        };
     }
 
     /// The top bar sits under windows and comes above them while the
@@ -542,7 +579,8 @@ impl App {
         }
         self.bar_on_top = top;
         if let Some(s) = self.surfaces.iter().find(|s| s.kind == Kind::Topbar) {
-            s.layer.set_layer(if top { Layer::Top } else { Layer::Bottom });
+            s.layer
+                .set_layer(if top { Layer::Top } else { Layer::Bottom });
             s.layer.commit();
         }
     }
@@ -666,6 +704,7 @@ impl LayerShellHandler for App {
             s.configured = true;
             s.dirty = true;
             s.frame_pending = false;
+            s.shown = None;
         }
     }
 }
