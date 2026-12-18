@@ -42,6 +42,15 @@ impl TextStyle {
             medium: false,
         }
     }
+    pub const fn serif(size: f32) -> Self {
+        TextStyle {
+            size,
+            face: Face::Serif,
+            italic: false,
+            bold: false,
+            medium: false,
+        }
+    }
     pub const fn serif_italic(size: f32) -> Self {
         TextStyle {
             size,

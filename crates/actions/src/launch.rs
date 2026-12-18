@@ -246,6 +246,8 @@ pub fn sandbox_argv(req: &LaunchRequest, s: &SessionPaths) -> Vec<String> {
         ("XDG_RUNTIME_DIR", rt.as_str()),
         ("WAYLAND_DISPLAY", s.wayland_display),
         ("XDG_SESSION_TYPE", "wayland"),
+        // A UTF-8 locale that every image has (no locale files needed).
+        ("LANG", "C.UTF-8"),
         ("MOZ_ENABLE_WAYLAND", "1"),
         ("GDK_BACKEND", "wayland"),
         ("GTK_A11Y", "none"),

@@ -2,6 +2,7 @@
 # Boot an AiOS disk image under UEFI (OVMF) in QEMU.
 #   scripts/22-run-qemu.sh [image]       default build/aios.img
 # Env: DISPLAY_MODE=none|gtk (default none), SERIAL=stdio|<file>|unix:<path>
+#      QMP=<socket path> adds a QMP socket (tests use it for absolute pointer moves)
 #      ACCEL=kvm|tcg (default: kvm when /dev/kvm is usable)
 #      DISK_IF=virtio|nvme|ahci|usb (T8 hardware variants), MEM (default 3G)
 #      SNAPSHOT=1 to discard disk writes, CDROM=<iso> to attach a CD
@@ -34,6 +35,10 @@ esac
 CPU=(); [ "$ACCEL" = kvm ] && CPU=(-cpu host)
 DEVS=(-device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci)
 NIC=virtio-net-pci
+# AUDIO=1: an Intel HD Audio card with no host output, so PipeWire and the
+# tray's volume have a real sound device to drive.
+QMPS=(); [ -n "${QMP:-}" ] && QMPS=(-qmp "unix:$QMP,server,nowait")
+AUD=(); [ "${AUDIO:-0}" = 1 ] && AUD=(-audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0)
 if [ "${VBOX:-0}" = 1 ]; then
   # Like VirtualBox's default boot order: CD, then the hard disk, no network boot.
   DISK=(-drive "file=$IMG,format=raw,if=none,id=d0" -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0,bootindex=1)
@@ -46,7 +51,7 @@ exec qemu-system-x86_64 -accel "$ACCEL" "${CPU[@]}" -m "${MEM:-3G}" -smp "${SMP:
   -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" \
   -drive "if=pflash,format=raw,file=$VARS" \
   "${DISK[@]}" "${CD[@]}" "${SNAP[@]}" \
-  "${DEVS[@]}" \
+  "${DEVS[@]}" "${AUD[@]}" \
   -nic "user,model=$NIC${HOSTFWD:-}" \
-  -monitor "unix:${MONITOR:-build/qemu-mon.sock},server,nowait" \
+  -monitor "unix:${MONITOR:-build/qemu-mon.sock},server,nowait" "${QMPS[@]}" \
   "${SER[@]}" -display "${DISPLAY_MODE:-none}"

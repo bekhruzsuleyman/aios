@@ -142,7 +142,7 @@ open Firefox ──► installed?  yes ──► bwrap … --ro-bind apps/firefo
 
 | check (VM, `tests/boot/firefox_get_test.py`, stand-in Firefox) | result |
 |---|---|
-| top bar while downloading | "getting firefox 70%" |
+| Ask bar while downloading | "getting firefox 70%" |
 | 25.2 MB tar.xz: request to installed | 9.5 s |
 | requests made | versions.json, SHA512SUMS, the tar.xz (3) |
 | program ran inside bwrap from `/opt/app` (read-only) | yes |
@@ -151,3 +151,43 @@ open Firefox ──► installed?  yes ──► bwrap … --ro-bind apps/firefo
 Not tested here: real Mozilla downloads (this build machine cannot reach
 mozilla.org), and real Firefox in the VM. Integrity is HTTPS to Mozilla's
 host plus the SHA-512 match; a PGP check of `SHA512SUMS` is a follow-up.
+
+## Desktop design B (Dec 18, branch `refine`)
+
+Spec: the Alethic Designer canvas, direction B (`design/SPEC.md` in the
+alethic-os project folder). Built in `crates/shell` (new `desk.rs`,
+`icons.rs`, `svg.rs`, `sys.rs`, `wm.rs`) and the window themes.
+
+```
+                                                     ┌──────────────┐
+                                                     │ ◯ SFT-4 ready│  AI pill, top right
+  ● ● ●  title          (gray lights, close red on hover)└──────────────┘
+
+        ┌──────────── 880 × 56 ────────────────────────────────────┐
+        │ ◯ Ask anything, or open an app   alt space │ vol moon  Fri 18 Dec 07:23 │
+        └──────────────────────────────────────────────────────────┘
+              sheet opens upward from here        tray: volume, Wi-Fi*, battery*, theme, clock
+```
+`*` Wi-Fi and battery show only when the computer has them.
+
+| check (VM, `tests/boot/design_b_test.py`, day then night) | result |
+|---|---|
+| bar, pill, tray, wallpaper render | yes, day and night |
+| window lights on the left (patched labwc 0.7.1) | yes; close turns red on hover |
+| click volume / pill / clock | Sound (40%), Alethic AI, calendar menus open |
+| sound through PipeWire (`AUDIO=1`) | `wpctl get-volume` = 0.40 |
+| night switch | session restart, night frames and tokens |
+| `./check.sh` | fmt, clippy, tests, no-fake guard pass |
+
+Left out of the spec because nothing real is behind them yet (the no-fake
+guard forbids stand-ins): Wi-Fi on/off switch, sound output device list,
+battery power modes, AI "Built-in / Server" selector, Auto theme, settings
+footers.
+
+Test fix: HMP `mouse_move` sends relative motion, which QEMU gives to the
+PS/2 mouse (libinput accelerates it), so clicks missed. Tests now move the
+virtio tablet through QMP `input-send-event` with absolute axes
+(pixel $x \mapsto \lfloor x \cdot 32767 / (w-1) \rceil$).
+
+Windows launcher: adds a sound card (`-audiodev dsound`, Intel HDA); if the
+QEMU build has no DirectSound it starts again without sound.

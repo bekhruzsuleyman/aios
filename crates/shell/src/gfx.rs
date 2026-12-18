@@ -1,15 +1,29 @@
 //! Drawing helpers on tiny-skia: theme colours, rounded panels with a soft
 //! shadow, the static pastel backdrop, and conversion to wl_shm pixels.
 
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
+/// The design's colour tokens (direction B, "warm paper"), day and night.
+/// The older names (`panel`, `text`, `accent`…) stay as aliases so every
+/// drawing function reads the same tokens.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
-    pub panel: Color,
-    /// The panel colour without transparency (text on dark buttons).
+    // Design tokens.
+    pub paper: Color,
+    pub hover: Color,
+    pub ink: Color,
+    pub ink2: Color,
+    pub ink3: Color,
+    pub signal: Color,
+    pub on_signal: Color,
+    pub kw: Color,
+    pub str_: Color,
+    pub raised: Color,
+    pub wall: Color,
+    // Aliases used across the shell.
+    /// The raised colour (text on dark buttons).
     pub panel_solid: Color,
-    pub panel_border: Color,
     pub chip: Color,
     pub text: Color,
     pub text_dim: Color,
@@ -25,41 +39,64 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
     Color::from_rgba8(r, g, b, a)
 }
 
+/// `0xRRGGBB` as an opaque colour.
+pub fn hex(v: u32) -> Color {
+    rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, 255)
+}
+
 impl Theme {
-    pub fn light() -> Theme {
+    #[allow(clippy::too_many_arguments)]
+    fn from_tokens(
+        dark: bool,
+        [paper, _side, _sheet, hover, ink, ink2, ink3, signal, kw, str_, raised, field, wall, _rule]: [u32; 14],
+        shadow: Color,
+    ) -> Theme {
         Theme {
-            dark: false,
-            panel: rgba(255, 255, 255, 214),
-            panel_solid: rgba(255, 255, 255, 255),
-            panel_border: rgba(255, 255, 255, 240),
-            chip: rgba(236, 238, 245, 230),
-            text: rgba(32, 35, 46, 255),
-            text_dim: rgba(108, 113, 133, 255),
-            accent: rgba(44, 150, 112, 255),
-            ok: rgba(52, 160, 104, 255),
-            warn: rgba(214, 150, 30, 255),
-            bad: rgba(214, 70, 70, 255),
-            shadow: rgba(40, 40, 80, 255),
-            field: rgba(244, 245, 250, 255),
+            dark,
+            paper: hex(paper),
+            hover: hex(hover),
+            ink: hex(ink),
+            ink2: hex(ink2),
+            ink3: hex(ink3),
+            signal: hex(signal),
+            on_signal: hex(0xFFFFFF),
+            kw: hex(kw),
+            str_: hex(str_),
+            raised: hex(raised),
+            wall: hex(wall),
+            panel_solid: hex(raised),
+            chip: hex(hover),
+            text: hex(ink),
+            text_dim: hex(ink2),
+            accent: hex(signal),
+            ok: hex(str_),
+            warn: hex(kw),
+            bad: hex(signal),
+            shadow,
+            field: hex(field),
         }
     }
 
+    pub fn light() -> Theme {
+        Theme::from_tokens(
+            false,
+            [
+                0xF4F1EA, 0xECE8DE, 0xFBFAF6, 0xE4DFD3, 0x1C1B18, 0x55524B, 0x625E55, 0xD9480F,
+                0x8A3A12, 0x3F6212, 0xFBFAF6, 0xE4DFD3, 0xE2DCCF, 0xDDD8CC,
+            ],
+            rgba(28, 27, 24, 255),
+        )
+    }
+
     pub fn dark() -> Theme {
-        Theme {
-            dark: true,
-            panel: rgba(30, 32, 44, 222),
-            panel_solid: rgba(30, 32, 44, 255),
-            panel_border: rgba(255, 255, 255, 30),
-            chip: rgba(52, 55, 72, 230),
-            text: rgba(238, 240, 247, 255),
-            text_dim: rgba(150, 156, 178, 255),
-            accent: rgba(110, 210, 170, 255),
-            ok: rgba(90, 210, 140, 255),
-            warn: rgba(240, 190, 80, 255),
-            bad: rgba(255, 120, 120, 255),
-            shadow: rgba(0, 0, 0, 255),
-            field: rgba(42, 45, 60, 255),
-        }
+        Theme::from_tokens(
+            true,
+            [
+                0x181715, 0x1F1E1B, 0x22211E, 0x2C2A26, 0xECE8DE, 0xBDB8AC, 0xA29D91, 0xF26A2E,
+                0xE8A274, 0xA8C878, 0x2A2925, 0x34322D, 0x24221F, 0x34322D,
+            ],
+            rgba(0, 0, 0, 255),
+        )
     }
 }
 
@@ -104,43 +141,75 @@ pub fn rounded(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, colo
     }
 }
 
-/// A panel: soft layered shadow, translucent fill, hairline border.
+/// A soft drop shadow under a rounded rectangle, like CSS
+/// `box-shadow: 0 dy blur rgba(.., alpha)`: `layers` copies of the rect,
+/// grown from -blur/2 to +blur/2, each with alpha/layers, so the edge
+/// fades linearly over `blur` pixels (a box-blur of the rect).
 #[allow(clippy::too_many_arguments)]
-pub fn panel(
+pub fn shadow(
     pixmap: &mut Pixmap,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     r: f32,
-    theme: &Theme,
-    shadow: f32,
+    color: Color,
+    dy: f32,
+    blur: f32,
+    alpha: f32,
 ) {
-    let layers = 8;
-    for i in (1..=layers).rev() {
-        let s = shadow * i as f32 / layers as f32;
-        let a =
-            0.035 * (1.0 - i as f32 / (layers as f32 + 1.0)) * if theme.dark { 2.0 } else { 1.0 };
+    let layers = 10;
+    // Composite alpha of n layers of a: 1-(1-a)^n = alpha.
+    let a = 1.0 - (1.0 - alpha).powf(1.0 / layers as f32);
+    for k in 0..layers {
+        let d = blur * ((k as f32 + 0.5) / layers as f32 - 0.5);
         rounded(
             pixmap,
-            x - s * 0.5,
-            y - s * 0.2,
-            w + s,
-            h + s,
-            r + s * 0.5,
-            with_alpha(theme.shadow, a),
+            x - d,
+            y + dy - d,
+            w + 2.0 * d,
+            h + 2.0 * d,
+            (r + d).max(0.0),
+            with_alpha(color, a),
         );
     }
-    rounded(
-        pixmap,
-        x - 1.0,
-        y - 1.0,
-        w + 2.0,
-        h + 2.0,
-        r + 1.0,
-        theme.panel_border,
+}
+
+/// The design's `lift`: the shadow of raised surfaces (bar, sheet, menus).
+pub fn lift(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, theme: &Theme) {
+    if theme.dark {
+        shadow(pixmap, x, y, w, h, r, theme.shadow, 14.0, 36.0, 0.45);
+    } else {
+        shadow(pixmap, x, y, w, h, r, theme.shadow, 1.0, 2.0, 0.06);
+        shadow(pixmap, x, y, w, h, r, theme.shadow, 14.0, 36.0, 0.12);
+    }
+}
+
+/// The smaller `lift-s` (the AI pill).
+pub fn lift_s(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, theme: &Theme) {
+    let a = if theme.dark { 0.35 } else { 0.08 };
+    shadow(pixmap, x, y, w, h, r, theme.shadow, 6.0, 16.0, a);
+}
+
+/// Stroke a path with round caps and joins.
+pub fn stroke(pixmap: &mut Pixmap, path: &tiny_skia::Path, width: f32, color: Color) {
+    let s = tiny_skia::Stroke {
+        width,
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Default::default()
+    };
+    pixmap.stroke_path(path, &paint(color), &s, Transform::identity(), None);
+}
+
+pub fn fill(pixmap: &mut Pixmap, path: &tiny_skia::Path, color: Color) {
+    pixmap.fill_path(
+        path,
+        &paint(color),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
     );
-    rounded(pixmap, x, y, w, h, r, theme.panel);
 }
 
 pub fn circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
@@ -152,42 +221,6 @@ pub fn circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
             Transform::identity(),
             None,
         );
-    }
-}
-
-pub fn vline(pixmap: &mut Pixmap, x: f32, y: f32, h: f32, color: Color) {
-    if let Some(rect) = Rect::from_xywh(x, y, 1.0, h) {
-        pixmap.fill_rect(rect, &paint(color), Transform::identity(), None);
-    }
-}
-
-/// A rounded rectangle with a hairline border.
-#[allow(clippy::too_many_arguments)]
-pub fn outline(
-    pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    border: Color,
-    fill: Color,
-) {
-    rounded(pixmap, x, y, w, h, r, border);
-    rounded(
-        pixmap,
-        x + 1.0,
-        y + 1.0,
-        w - 2.0,
-        h - 2.0,
-        (r - 1.0).max(0.0),
-        fill,
-    );
-}
-
-pub fn hline(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, color: Color) {
-    if let Some(rect) = Rect::from_xywh(x, y, w, 1.0) {
-        pixmap.fill_rect(rect, &paint(color), Transform::identity(), None);
     }
 }
 
@@ -208,66 +241,19 @@ pub fn tick(pixmap: &mut Pixmap, cx: f32, cy: f32, color: Color) {
     }
 }
 
-/// The desktop backdrop: a soft pastel gradient (mint top-left, lavender
-/// bottom-left, peach right) that already looks blurred. Computed once per
-/// size and theme; nothing is blurred per frame.
-type Blob = ([f32; 2], [f32; 3]);
-
+/// The desktop backdrop: warm paper with faint contour lines (the design's
+/// wallpaper, drawn from its 1280x800 SVG and stretched to the screen).
+/// Computed once per size and theme.
 pub fn backdrop(width: u32, height: u32, dark: bool) -> Option<Pixmap> {
+    let th = if dark { Theme::dark() } else { Theme::light() };
     let mut pixmap = Pixmap::new(width.max(1), height.max(1))?;
-    let (base, blobs): ([f32; 3], [Blob; 3]) = if dark {
-        (
-            [22.0, 24.0, 34.0],
-            [
-                ([0.0, 0.0], [40.0, 82.0, 74.0]),
-                ([0.0, 1.0], [62.0, 50.0, 96.0]),
-                ([1.0, 0.45], [96.0, 62.0, 52.0]),
-            ],
-        )
-    } else {
-        (
-            [246.0, 244.0, 248.0],
-            [
-                ([0.0, 0.0], [196.0, 236.0, 220.0]),
-                ([0.0, 1.0], [221.0, 211.0, 246.0]),
-                ([1.0, 0.45], [252.0, 219.0, 200.0]),
-            ],
-        )
-    };
-    let (w, h) = (width as f32, height as f32);
-    let diag = (w * w + h * h).sqrt();
-    let pixels = pixmap.pixels_mut();
-    for y in 0..height {
-        for x in 0..width {
-            let (fx, fy) = (x as f32, y as f32);
-            let mut acc = [0.0f32; 3];
-            let mut total = 0.0f32;
-            for (pos, col) in &blobs {
-                let dx = fx - pos[0] * w;
-                let dy = fy - pos[1] * h;
-                let d = (dx * dx + dy * dy).sqrt() / diag;
-                let wgt = (-d * d * 9.0).exp();
-                for c in 0..3 {
-                    acc[c] += col[c] * wgt;
-                }
-                total += wgt;
-            }
-            let base_w = 0.25;
-            let mut rgb = [0u8; 3];
-            for c in 0..3 {
-                rgb[c] = ((acc[c] + base[c] * base_w) / (total + base_w)).clamp(0.0, 255.0) as u8;
-            }
-            // Light ordered dither so the gradient does not band.
-            let n = ((x * 7 + y * 13) % 4) as u8;
-            let i = (y * width + x) as usize;
-            if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(
-                rgb[0].saturating_add(n / 2),
-                rgb[1].saturating_add(n / 2),
-                rgb[2].saturating_add(n / 2),
-                255,
-            ) {
-                pixels[i] = p;
-            }
+    pixmap.fill(th.paper);
+    let t = Transform::from_scale(width as f32 / 1280.0, height as f32 / 800.0);
+    // Stroke width scales with the shorter side, like the SVG.
+    let sw = 1.8 * (width as f32 / 1280.0).min(height as f32 / 800.0);
+    for d in include_str!("wall.txt").lines() {
+        if let Some(path) = crate::svg::path(d, t) {
+            stroke(&mut pixmap, &path, sw, th.wall);
         }
     }
     Some(pixmap)
@@ -290,10 +276,10 @@ mod tests {
 
     #[test]
     fn backdrop_is_not_flat() {
-        let p = backdrop(64, 40, false).unwrap();
+        // Paper with the contour lines drawn over it.
+        let p = backdrop(320, 200, false).unwrap();
         let first = p.pixels()[0];
-        let last = p.pixels()[p.pixels().len() - 1];
-        assert_ne!(first, last);
+        assert!(p.pixels().iter().any(|px| *px != first));
         assert!(p.pixels().iter().all(|px| px.alpha() == 255));
     }
 
@@ -307,9 +293,11 @@ mod tests {
     }
 
     #[test]
-    fn panel_draws() {
+    fn raised_surface_draws() {
         let mut p = Pixmap::new(100, 100).unwrap();
-        panel(&mut p, 10.0, 10.0, 80.0, 60.0, 16.0, &Theme::light(), 12.0);
+        let th = Theme::light();
+        lift(&mut p, 10.0, 10.0, 80.0, 60.0, 16.0, &th);
+        rounded(&mut p, 10.0, 10.0, 80.0, 60.0, 16.0, th.raised);
         assert!(p.pixel(50, 40).unwrap().alpha() > 200);
     }
 }

@@ -300,3 +300,159 @@ program = /opt/app/firefox
 
 Firefox can read its own files but cannot change them, and it still sees
 no other part of `/var/lib/aios`.
+
+## 18. SVG path data, and arcs as cubic curves (`shell/src/svg.rs`)
+
+The tray icons, the mark and the wallpaper come from the design canvas as
+SVG `d="…"` strings. The shell reads them itself, so it draws the very
+shapes that were designed. A path is a list of pen commands:
+
+```
+M 10 15.8      move the pen (no line)
+L 14 12        straight line          l = same, relative to the pen
+C x1 y1 x2 y2 x y   cubic Bezier      S = cubic whose first handle mirrors the last
+A rx ry rot large sweep x y           elliptical arc
+Z              close the shape
+```
+
+tiny-skia draws lines and Beziers, not arcs. So each arc is turned into its
+centre form (SVG spec F.6.5) and then into cubic pieces of at most $90°$.
+A $90°$ circular arc of radius $r$ is drawn by a cubic whose two handles
+have length
+
+$$k = \tfrac{4}{3}\tan\!\left(\tfrac{\theta}{4}\right) r, \qquad \theta = 90° \Rightarrow k \approx 0.5523\,r$$
+
+```
+        handle k
+   P0 ●──────○
+               \
+                ○  handle k
+                |
+                ● P1      the curve stays within 0.03 % of the circle
+```
+
+Check: the Wi-Fi arc with centre $y = 15.8$ and $r = 11.6$ must reach
+$15.8 - 11.6 = 4.2$ at its top; the test `arc_reaches_its_end_point` checks it.
+
+## 19. A soft shadow from 10 rounded rectangles (`gfx::shadow`, `lift`)
+
+The design's shadow `lift` is a blur. Real blur reads every pixel around
+every pixel. The shell instead stacks 10 rounded rectangles, each a little
+bigger, all with the same small alpha $a$:
+
+```
+  layer 10 ┌──────────────┐   biggest, faint
+  layer  5   ┌──────────┐
+  layer  1     ┌──────┐     smallest
+               │ card │     the middle is covered by all 10 layers
+```
+
+Where all $n = 10$ layers overlap, the alpha adds up like this:
+
+$$1 - (1 - a)^n = \alpha \quad\Rightarrow\quad a = 1 - (1-\alpha)^{1/n}$$
+
+For the day lift's big layer, $\alpha = 0.12$: $a = 1 - 0.88^{0.1} = 0.0127$.
+Near the card the shadow is $0.12$; at the outer edge only one layer
+covers, $0.0127$. That fall-off is the blur, at about 10 fills.
+
+## 20. Layer-shell surfaces: anchors, margins, exclusive zone (`shell/src/app.rs`)
+
+The shell's pieces are Wayland *layer-shell* surfaces. Each one says which
+screen edges it sticks to (anchors), how far from them (margins), and how
+much space windows must leave free (exclusive zone).
+
+```
+ ┌────────────────────────────────────────┐
+ │                            [ SFT-4 ready ]  Pill: anchor TOP|RIGHT
+ │                                        │
+ │      ┌──── sheet 880 ────┐             │  Card: anchor BOTTOM, margin 54
+ │      └───────────────────┘             │
+ │   [ Ask anything ……   vol  moon  clock ]  Bar: anchor BOTTOM, 928 x 100
+ └────────────────────────────────────────┘       exclusive zone 76
+```
+
+The bar surface is 928 x 100 but the bar itself is 880 x 56; the extra
+pixels hold its shadow. The exclusive zone is 76 = 56 + 20: windows stop
+20 px above the bar. A tray menu is anchored BOTTOM|LEFT, with
+
+$$\text{left} = \operatorname{clamp}\!\left(c - \tfrac{w}{2},\ 20,\ W - 20 - w\right) - 20$$
+
+where $c$ is the icon's centre on screen, $w$ the menu's width and $W$ the
+screen's width; the last $-20$ is the shadow pad.
+
+## 21. Input regions and the click catcher
+
+A surface with a shadow is bigger than what you see. Clicks on the shadow
+must fall through to the window below. Each surface sets an *input region*:
+only the bar's 880 x 56 rectangle, only the pill, only the card.
+
+To close a menu with a click anywhere else, an open menu adds one more
+surface, the *catcher*: full screen, fully transparent, anchored to all
+four edges, exclusive zone $-1$ (ignore the bar's zone, cover everything).
+Its input region is the screen minus two holes:
+
+```
+ catcher input = screen − bar rect − pill rect
+ click lands on the catcher  -> close the menu
+ click lands in a hole       -> goes to the bar or the pill as usual
+```
+
+So a click on another tray icon switches menus in one click.
+
+## 22. Day and night for window frames (`shell/src/wm.rs`)
+
+labwc draws title bars and the three window lights from a theme folder. It
+looks for `themes/aios` in two places, the first one found wins:
+
+```
+1. ~/.local/share/themes/aios        (the user's)
+2. /usr/share/themes/aios            (day, in the image)
+```
+
+Night is `/usr/share/themes/aios-night`. Switching to night makes a link
+`~/.local/share/themes/aios -> /usr/share/themes/aios-night`; day removes
+it. Then the shell sends labwc `SIGHUP` (labwc puts its own process id in
+`$LABWC_PID`), and labwc reloads its theme: every window frame changes at
+once. The choice is kept in `~/.local/state/aios/theme`.
+
+The lights are 26 x 26 SVG boxes placed edge to edge. The circles sit
+off-centre so they are 20 px apart: close at $x = 19$, minimise at
+$26 + 13 = 39$, maximise at $52 + 7 = 59$. Files are made by
+`scripts/gen-window-themes.py`.
+
+## 23. Sound through `wpctl`, battery through sysfs (`shell/src/sys.rs`)
+
+Volume is PipeWire's default output. The shell runs
+
+```
+wpctl get-volume @DEFAULT_AUDIO_SINK@     ->  "Volume: 0.40"  or  "Volume: 0.40 [MUTED]"
+wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.60
+wpctl set-mute   @DEFAULT_AUDIO_SINK@ toggle
+```
+
+If `wpctl` finds no output, the Sound menu says "No sound device found."
+The battery is read from files the kernel keeps:
+
+```
+/sys/class/power_supply/BAT0/capacity   82
+/sys/class/power_supply/BAT0/status     Discharging
+```
+
+No `BAT*` folder means no battery: the tray hides the battery icon (a VM or
+a desktop PC). The same rule hides Wi-Fi when there is no Wi-Fi adapter.
+
+## 24. Cached card shape with a mask (`desk::CardCache`)
+
+A menu card is a rounded rectangle with a shadow. Typing in the sheet only
+changes the text. So the card's background (shadow and rounded fill) and
+its rounded *mask* are drawn once per (width, height, theme) and kept:
+
+```
+key -> draw text on a plain scratch (cw x 520)
+    -> copy cached background
+    -> paint scratch through the rounded mask onto it
+```
+
+A mask is one byte per pixel, 0 to 255: how much of the source shows. The
+rounded corners are 0 outside the curve, so the square scratch becomes a
+rounded card without drawing the shape again.

@@ -9,16 +9,8 @@ use protocol::{Event, EventMsg, Risk};
 use std::collections::VecDeque;
 use tiny_skia::{Color, Pixmap};
 
-/// The name in the top bar, set in the brand face (small caps style).
-pub const BRAND: &str = "ALETHIC";
-/// The top bar surface: the pill, plus room under it for the working pill.
-pub const TOPBAR_HEIGHT: u32 = 84;
-pub const PALETTE_WIDTH: u32 = 640;
-pub const STATUS_WIDTH: u32 = 900;
-pub const STATUS_HEIGHT: u32 = 48;
-/// Transparent margin around the palette card for its shadow.
-const MARGIN: f32 = 28.0;
-const PAD: f32 = 22.0;
+/// The model id of the built-in AI (SFT-4 running in aiosd).
+pub const BUILTIN_MODEL: &str = "aios-local";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepState {
@@ -62,12 +54,37 @@ pub struct Approval {
     pub risk: Risk,
 }
 
+/// What is open over the desktop. Ask and Setup are the sheet above the
+/// bar; the rest are the small menus of the tray and the AI pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     Hidden,
     Ask,
     Setup,
     Wifi,
+    Sound,
+    Battery,
+    Ai,
+    Theme,
+    Calendar,
+}
+
+impl Panel {
+    /// Opens upward from the bar, 880 wide.
+    pub fn is_sheet(self) -> bool {
+        matches!(self, Panel::Ask | Panel::Setup)
+    }
+    /// The tray item a menu belongs to (it opens over that item).
+    pub fn tray_hit(self) -> Option<Hit> {
+        match self {
+            Panel::Wifi => Some(Hit::Wifi),
+            Panel::Sound => Some(Hit::Volume),
+            Panel::Battery => Some(Hit::Battery),
+            Panel::Theme => Some(Hit::Theme),
+            Panel::Calendar => Some(Hit::Clock),
+            _ => None,
+        }
+    }
 }
 
 /// The Wi-Fi picker: iwd's state plus what the user is doing with it.
@@ -137,6 +154,11 @@ pub enum Command {
         name: String,
         passphrase: Option<String>,
     },
+    /// Sound volume, 0.0 ..= 1.0.
+    SetVolume(f32),
+    ToggleMute,
+    /// Day or night for the window frames too (labwc's theme).
+    SetDark(bool),
     Redraw,
 }
 
@@ -148,6 +170,8 @@ pub enum Key {
     Tab,
     Up,
     Down,
+    Left,
+    Right,
     /// Alt+<letter> shortcuts (approval: a = allow, d = deny).
     Alt(char),
     Text(String),
@@ -157,7 +181,6 @@ pub enum Key {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hit {
     /// The top bar pill itself (outside its chips): opens the palette.
-    Bar,
     Ask,
     AiStatus,
     Stop,
@@ -172,9 +195,22 @@ pub enum Hit {
     WifiRow(usize),
     WifiConnect,
     WifiScan,
-    WifiClose,
     /// A row of the apps list (index into `Ui::apps()`).
     AppRow(usize),
+    WifiCancel,
+    // Tray items.
+    Volume,
+    Battery,
+    Clock,
+    // Inside the menus.
+    /// The volume track; the app turns the x position into a level.
+    SoundSlider,
+    SoundMute,
+    ThemeDay,
+    ThemeNight,
+    CalPrev,
+    CalNext,
+    AiConnect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,13 +222,13 @@ pub struct Area {
     pub hit: Hit,
 }
 
-pub fn hit_test(areas: &[Area], x: f64, y: f64) -> Option<Hit> {
-    let (x, y) = (x as f32, y as f32);
+/// The topmost area under (x, y): later areas are drawn over earlier ones.
+pub fn area_at(areas: &[Area], x: f32, y: f32) -> Option<Area> {
     areas
         .iter()
         .rev()
         .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
-        .map(|a| a.hit)
+        .copied()
 }
 
 pub struct Ui {
@@ -213,6 +249,14 @@ pub struct Ui {
     pub app_sel: usize,
     /// An app download in progress ("Getting Firefox: 34 of 82 MB (41%)").
     pub install: Option<String>,
+    /// Sound and battery, read by the sys thread.
+    pub sys: crate::sys::SysState,
+    /// The AI model aiosd uses (`BUILTIN_MODEL` for SFT-4).
+    pub model: Option<String>,
+    /// The last request typed, for the AI menu.
+    pub last_task: Option<String>,
+    /// Months from today shown in the calendar.
+    pub cal_offset: i32,
 }
 
 /// The apps list in the palette: the app, its name, and the words that
@@ -251,6 +295,71 @@ impl Ui {
             dark: false,
             app_sel: 0,
             install: None,
+            sys: crate::sys::SysState::default(),
+            model: None,
+            last_task: None,
+            cal_offset: 0,
+        }
+    }
+
+    /// The AI's name in the pill: "SFT-4" for the built-in model.
+    pub fn model_label(&self) -> String {
+        match self.model.as_deref() {
+            Some(BUILTIN_MODEL) => "SFT-4".into(),
+            Some(m) if !m.is_empty() => m.into(),
+            _ => "AI".into(),
+        }
+    }
+
+    /// Steps finished out of all, while a task runs (the bar's progress).
+    pub fn progress(&self) -> Option<f32> {
+        if !self.working() || self.plan.is_empty() {
+            return None;
+        }
+        let done = self
+            .plan
+            .iter()
+            .filter(|s| s.state == StepState::Done)
+            .count();
+        Some(done as f32 / self.plan.len() as f32)
+    }
+
+    /// Open a tray or AI menu, or close it when it is already open.
+    pub fn toggle_menu(&mut self, p: Panel) -> Vec<Command> {
+        if self.panel == p {
+            self.panel = Panel::Hidden;
+            return vec![Command::Redraw];
+        }
+        match p {
+            Panel::Wifi => return self.open_wifi(),
+            Panel::Calendar => self.cal_offset = 0,
+            _ => {}
+        }
+        self.panel = p;
+        vec![Command::Redraw]
+    }
+
+    pub fn set_dark(&mut self, dark: bool) -> Vec<Command> {
+        self.dark = dark;
+        vec![Command::SetDark(dark), Command::Redraw]
+    }
+
+    /// The volume track was pressed at `frac` (0 = left end).
+    pub fn slide(&mut self, frac: f32) -> Vec<Command> {
+        let level = (frac.clamp(0.0, 1.0) * 20.0).round() / 20.0;
+        match &mut self.sys.sound {
+            Some(s) => {
+                s.level = level;
+                vec![Command::SetVolume(level), Command::Redraw]
+            }
+            None => vec![],
+        }
+    }
+
+    fn nudge_volume(&mut self, by: f32) -> Vec<Command> {
+        match self.sys.sound {
+            Some(s) => self.slide(s.level + by),
+            None => vec![],
         }
     }
 
@@ -382,6 +491,7 @@ impl Ui {
     /// The user submitted `text`; the app sends `task.start`.
     fn begin(&mut self, text: String) -> Command {
         self.request = text.clone();
+        self.last_task = Some(text.clone());
         self.input.clear();
         self.task_id = None;
         self.pending_start = true;
@@ -515,12 +625,58 @@ impl Ui {
     }
 
     pub fn key(&mut self, key: Key) -> Vec<Command> {
+        // Shortcuts that work from every menu (the sheet handles its own).
+        if !matches!(self.panel, Panel::Hidden | Panel::Ask | Panel::Setup) {
+            match key {
+                Key::Alt('s') => {
+                    self.open_setup();
+                    return vec![Command::Redraw];
+                }
+                Key::Alt('w') if self.panel != Panel::Wifi => return self.open_wifi(),
+                _ => {}
+            }
+        }
         match self.panel {
             Panel::Hidden => vec![],
             Panel::Ask => self.ask_key(key),
             Panel::Setup => self.setup_key(key),
             Panel::Wifi => self.wifi_key(key),
+            Panel::Sound => match key {
+                Key::Escape => self.close(),
+                Key::Left | Key::Down => self.nudge_volume(-0.05),
+                Key::Right | Key::Up => self.nudge_volume(0.05),
+                Key::Enter | Key::Text(_) if self.sys.sound.is_some() => {
+                    vec![Command::ToggleMute, Command::Redraw]
+                }
+                _ => vec![],
+            },
+            Panel::Theme => match key {
+                Key::Escape => self.close(),
+                Key::Up | Key::Down | Key::Tab => self.set_dark(!self.dark),
+                Key::Enter => self.close(),
+                _ => vec![],
+            },
+            Panel::Calendar => match key {
+                Key::Escape | Key::Enter => self.close(),
+                Key::Left | Key::Up => self.click(Hit::CalPrev),
+                Key::Right | Key::Down => self.click(Hit::CalNext),
+                _ => vec![],
+            },
+            Panel::Ai => match key {
+                Key::Escape => self.close(),
+                Key::Enter => self.click(Hit::AiConnect),
+                _ => vec![],
+            },
+            Panel::Battery => match key {
+                Key::Escape | Key::Enter => self.close(),
+                _ => vec![],
+            },
         }
+    }
+
+    pub fn close(&mut self) -> Vec<Command> {
+        self.panel = Panel::Hidden;
+        vec![Command::Redraw]
     }
 
     fn wifi_key(&mut self, key: Key) -> Vec<Command> {
@@ -533,7 +689,7 @@ impl Ui {
                 vec![Command::Redraw]
             }
             Key::Escape => {
-                self.panel = Panel::Ask;
+                self.panel = Panel::Hidden;
                 vec![Command::Redraw]
             }
             Key::Up if !w.asking && n > 0 => {
@@ -602,7 +758,7 @@ impl Ui {
                 }
                 vec![Command::Redraw]
             }
-            Key::Tab | Key::Alt(_) | Key::Up | Key::Down => vec![],
+            Key::Tab | Key::Alt(_) | Key::Up | Key::Down | Key::Left | Key::Right => vec![],
         }
     }
 
@@ -620,6 +776,7 @@ impl Ui {
                 self.setup.focus = (self.setup.focus + 2) % 3;
                 vec![Command::Redraw]
             }
+            Key::Left | Key::Right => vec![],
             Key::Enter => {
                 if self.setup.focus < 2 {
                     self.setup.focus += 1;
@@ -656,16 +813,40 @@ impl Ui {
 
     pub fn click(&mut self, hit: Hit) -> Vec<Command> {
         match hit {
-            Hit::Ask | Hit::Bar => {
+            Hit::Ask => {
                 self.toggle_palette();
                 vec![Command::Redraw]
             }
-            Hit::AiStatus => {
+            Hit::AiStatus => self.toggle_menu(Panel::Ai),
+            Hit::AiConnect => {
                 self.open_setup();
                 vec![Command::Redraw]
             }
-            Hit::Theme => {
-                self.dark = !self.dark;
+            Hit::Theme => self.set_dark(!self.dark),
+            Hit::ThemeDay => self.set_dark(false),
+            Hit::ThemeNight => self.set_dark(true),
+            Hit::Volume => self.toggle_menu(Panel::Sound),
+            Hit::Battery => self.toggle_menu(Panel::Battery),
+            Hit::Clock => self.toggle_menu(Panel::Calendar),
+            Hit::SoundSlider => vec![],
+            Hit::SoundMute => match self.sys.sound.as_mut() {
+                Some(s) => {
+                    s.muted = !s.muted;
+                    vec![Command::ToggleMute, Command::Redraw]
+                }
+                None => vec![],
+            },
+            Hit::CalPrev => {
+                self.cal_offset -= 1;
+                vec![Command::Redraw]
+            }
+            Hit::CalNext => {
+                self.cal_offset += 1;
+                vec![Command::Redraw]
+            }
+            Hit::WifiCancel => {
+                self.wifi.asking = false;
+                self.wifi.password.clear();
                 vec![Command::Redraw]
             }
             Hit::Stop => match (&self.task_id, self.working()) {
@@ -679,18 +860,8 @@ impl Ui {
                 self.setup.focus = i.min(2);
                 vec![Command::Redraw]
             }
-            Hit::SetupClose | Hit::WifiClose => {
-                self.panel = Panel::Ask;
-                vec![Command::Redraw]
-            }
-            Hit::Wifi => {
-                if self.panel == Panel::Wifi {
-                    self.panel = Panel::Hidden;
-                    vec![Command::Redraw]
-                } else {
-                    self.open_wifi()
-                }
-            }
+            Hit::SetupClose => self.close(),
+            Hit::Wifi => self.toggle_menu(Panel::Wifi),
             Hit::WifiScan => vec![Command::WifiScan, Command::Redraw],
             Hit::WifiRow(i) => {
                 if i < self.wifi.state.networks.len() && i != self.wifi.selected {
@@ -774,19 +945,9 @@ impl Ui {
 // Drawing
 // ---------------------------------------------------------------------------
 
-fn status_chip(ui: &Ui) -> (std::borrow::Cow<'static, str>, fn(&Theme) -> Color) {
-    match (&ui.link, &ui.install) {
-        (Link::Offline, _) => ("offline".into(), |t| t.bad),
-        (_, Some(p)) => (install_chip(p).into(), |t| t.accent),
-        _ if ui.working() => ("working".into(), |t| t.accent),
-        (Link::Online { ai: Some(false) }, _) => ("ai not connected".into(), |t| t.warn),
-        (Link::Online { .. }, _) => ("ready".into(), |t| t.ok),
-    }
-}
-
-/// Top-bar chip while an app downloads: "getting firefox 42%" when the
+/// Ask-bar text while an app downloads: "getting firefox 42%" when the
 /// progress line carries a percentage, else "getting firefox".
-fn install_chip(progress: &str) -> String {
+pub(crate) fn install_chip(progress: &str) -> String {
     let pct = progress
         .rsplit_once('(')
         .and_then(|(_, r)| r.strip_suffix("%)"))
@@ -822,184 +983,7 @@ pub fn clock_strings(unix_secs: u64) -> (String, String) {
     )
 }
 
-/// The thin floating pill at the top of the screen, and below it, while a
-/// task runs, the small "working · stop" pill.
-pub fn draw_topbar(ui: &Ui, text: &mut Text, width: u32, unix_secs: u64) -> (Pixmap, Vec<Area>) {
-    let th = ui.theme();
-    let mut areas = Vec::new();
-    let Some(mut pm) = Pixmap::new(width.max(1), TOPBAR_HEIGHT) else {
-        return (unreachable_pixmap(), areas);
-    };
-    let brand = TextStyle::mono(10.0);
-    let label = TextStyle::sans(12.0);
-    let keycap = TextStyle::mono(9.5);
-    let (time, date) = clock_strings(unix_secs);
-    let (chip_text, chip_color) = status_chip(ui);
-
-    // What goes in the bar, left to right.
-    enum Item {
-        Brand,
-        Ask,
-        Chip(String, Option<Color>, Hit),
-        Clock(String),
-    }
-    let mut items = vec![
-        Item::Brand,
-        Item::Ask,
-        Item::Chip(chip_text.into(), Some(chip_color(&th)), Hit::AiStatus),
-    ];
-    if ui.wifi.state.adapter {
-        let label = match ui.wifi.state.connected() {
-            Some(n) => format!("wi-fi · {}", clip_chars(&n.name, 18)),
-            None => "wi-fi".into(),
-        };
-        items.push(Item::Chip(label, None, Hit::Wifi));
-    }
-    items.push(Item::Clock(format!("{time}  ·  {date}")));
-    items.push(Item::Chip(
-        if ui.dark { "◑ dark" } else { "◑ light" }.into(),
-        None,
-        Hit::Theme,
-    ));
-
-    let pad = 10.0;
-    let gap = 9.0; // on each side of the hairline between items
-    let ask_key = "super space";
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|it| match it {
-            Item::Brand => 14.0 + text.measure(BRAND, brand, None).0,
-            Item::Ask => {
-                text.measure("Ask", label, None).0
-                    + 8.0
-                    + text.measure(ask_key, keycap, None).0
-                    + 10.0
-                    + 2.0 * pad
-            }
-            Item::Chip(s, dot, _) => {
-                text.measure(s, label, None).0 + 2.0 * pad + if dot.is_some() { 12.0 } else { 0.0 }
-            }
-            Item::Clock(s) => text.measure(s, label, None).0,
-        })
-        .collect();
-    let pill_h = 32.0;
-    let pill_w = widths.iter().sum::<f32>() + 2.0 * gap * (items.len() as f32 - 1.0) + 2.0 * 14.0;
-    let px = ((width as f32 - pill_w) / 2.0).max(4.0).round();
-    let py = 8.0;
-    gfx::panel(&mut pm, px, py, pill_w, pill_h, pill_h / 2.0, &th, 8.0);
-    areas.push(Area {
-        x: px,
-        y: py,
-        w: pill_w,
-        h: pill_h,
-        hit: Hit::Bar,
-    });
-
-    let cy = py + pill_h / 2.0;
-    let hair = gfx::with_alpha(th.text_dim, 0.18);
-    let mut x = px + 14.0;
-    for (i, (it, w)) in items.iter().zip(&widths).enumerate() {
-        if i > 0 {
-            gfx::vline(&mut pm, x - gap - 0.5, cy - 7.0, 14.0, hair);
-        }
-        let chip_y = py + 5.0;
-        let chip_h = pill_h - 10.0;
-        match it {
-            Item::Brand => {
-                let dot = match ui.link {
-                    Link::Offline => th.bad,
-                    _ => th.ok,
-                };
-                gfx::circle(&mut pm, x + 3.0, cy, 3.0, dot);
-                text.draw(&mut pm, BRAND, x + 14.0, cy - 7.0, brand, th.text_dim, None);
-            }
-            Item::Ask => {
-                gfx::outline(&mut pm, x, chip_y, *w, chip_h, chip_h / 2.0, hair, th.panel);
-                text.draw(
-                    &mut pm,
-                    "Ask",
-                    x + pad,
-                    cy - 8.5,
-                    label.medium(),
-                    th.text,
-                    None,
-                );
-                let kx = x + pad + text.measure("Ask", label.medium(), None).0 + 8.0;
-                let kw = text.measure(ask_key, keycap, None).0 + 10.0;
-                gfx::rounded(&mut pm, kx, cy - 8.0, kw, 16.0, 5.0, th.chip);
-                text.draw(
-                    &mut pm,
-                    ask_key,
-                    kx + 5.0,
-                    cy - 7.0,
-                    keycap,
-                    th.text_dim,
-                    None,
-                );
-                areas.push(Area {
-                    x,
-                    y: py,
-                    w: *w,
-                    h: pill_h,
-                    hit: Hit::Ask,
-                });
-            }
-            Item::Chip(s, dot, hit) => {
-                gfx::outline(&mut pm, x, chip_y, *w, chip_h, chip_h / 2.0, hair, th.panel);
-                let mut tx = x + pad;
-                if let Some(c) = dot {
-                    gfx::circle(&mut pm, tx + 3.0, cy, 3.0, *c);
-                    tx += 12.0;
-                }
-                text.draw(&mut pm, s, tx, cy - 8.5, label, th.text, None);
-                areas.push(Area {
-                    x,
-                    y: py,
-                    w: *w,
-                    h: pill_h,
-                    hit: *hit,
-                });
-            }
-            Item::Clock(s) => {
-                text.draw(&mut pm, s, x, cy - 8.5, label, th.text_dim, None);
-            }
-        }
-        x += w + 2.0 * gap;
-    }
-
-    // The working pill, hanging under the bar while a task runs.
-    if ui.working() {
-        let caption = if ui.approvals.is_empty() {
-            "AI WORKING"
-        } else {
-            "AI WAITING FOR YOU"
-        };
-        let cap = TextStyle::mono(9.5);
-        let stop = TextStyle::sans(11.0);
-        let cw = text.measure(caption, cap, None).0;
-        let sw = text.measure("stop", stop, None).0 + 16.0;
-        let h = 24.0;
-        let w = 12.0 + 6.0 + 8.0 + cw + 10.0 + sw + 4.0;
-        let x = ((width as f32 - w) / 2.0).round();
-        let y = py + pill_h + 8.0;
-        gfx::panel(&mut pm, x, y, w, h, h / 2.0, &th, 6.0);
-        gfx::circle(&mut pm, x + 15.0, y + h / 2.0, 3.0, th.accent);
-        text.draw(&mut pm, caption, x + 26.0, y + 6.0, cap, th.text_dim, None);
-        let bx = x + w - sw - 4.0;
-        gfx::rounded(&mut pm, bx, y + 4.0, sw, h - 8.0, (h - 8.0) / 2.0, th.chip);
-        text.draw(&mut pm, "stop", bx + 8.0, y + 4.5, stop, th.text, None);
-        areas.push(Area {
-            x,
-            y,
-            w,
-            h,
-            hit: Hit::Stop,
-        });
-    }
-    (pm, areas)
-}
-
-fn clip_chars(s: &str, n: usize) -> String {
+pub(crate) fn clip_chars(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
@@ -1007,7 +991,7 @@ fn clip_chars(s: &str, n: usize) -> String {
     }
 }
 
-fn unreachable_pixmap() -> Pixmap {
+pub(crate) fn unreachable_pixmap() -> Pixmap {
     // Pixmap::new only fails for zero or absurd sizes; 1x1 cannot fail.
     match Pixmap::new(1, 1) {
         Some(p) => p,
@@ -1015,85 +999,8 @@ fn unreachable_pixmap() -> Pixmap {
     }
 }
 
-/// What the palette keeps between frames: the card background (shadow,
-/// border and fill) for the last height and theme, and that height.
-/// Drawing the background is ten anti-aliased rounded fills over the whole
-/// card, and most keystrokes keep the card the same height, so each frame
-/// copies the cached background and draws only the contents on top.
-#[derive(Default)]
-pub struct PaletteCache {
-    last_h: u32,
-    panel: Option<(u32, bool, Pixmap)>,
-}
-
-impl PaletteCache {
-    /// The background for a card of `total_h` pixels, drawn once per
-    /// height and theme.
-    fn background(&mut self, total_h: u32, th: &Theme) -> Pixmap {
-        let fresh = !matches!(&self.panel, Some((h, d, _)) if *h == total_h && *d == th.dark);
-        if fresh {
-            let mut pm =
-                Pixmap::new(PALETTE_WIDTH, total_h.max(1)).unwrap_or_else(unreachable_pixmap);
-            let card_w = PALETTE_WIDTH as f32 - 2.0 * MARGIN;
-            let card_h = total_h as f32 - 2.0 * MARGIN;
-            gfx::panel(&mut pm, MARGIN, MARGIN, card_w, card_h, 24.0, th, 22.0);
-            self.panel = Some((total_h, th.dark, pm));
-        }
-        match &self.panel {
-            Some((_, _, pm)) => pm.clone(),
-            None => unreachable_pixmap(),
-        }
-    }
-}
-
-/// The palette card. Returns the pixmap (card plus shadow margin) and its
-/// clickable areas. Tests and previews use this; the shell keeps a
-/// `PaletteCache` and calls `draw_palette_cached`.
-#[cfg(test)]
-pub fn draw_palette(ui: &Ui, text: &mut Text) -> (Pixmap, Vec<Area>) {
-    draw_palette_cached(ui, text, &mut PaletteCache::default())
-}
-
-/// The palette card, drawn onto the cached background. The card height
-/// is only known after its contents are laid out, so the contents are
-/// drawn at the last frame's height; if the height changed (a line
-/// wrapped, a plan arrived) they are drawn once more at the new height.
-pub fn draw_palette_cached(
-    ui: &Ui,
-    text: &mut Text,
-    cache: &mut PaletteCache,
-) -> (Pixmap, Vec<Area>) {
-    let th = ui.theme();
-    let card_w = PALETTE_WIDTH as f32 - 2.0 * MARGIN;
-    let inner_w = card_w - 2.0 * PAD;
-    let x0 = MARGIN + PAD;
-    let mut total_h = cache.last_h.max(1);
-    let mut out = None;
-    // Two passes at most: the second runs at the height the first measured.
-    for _ in 0..3 {
-        let mut pm = cache.background(total_h, &th);
-        let mut areas = Vec::new();
-        let y0 = MARGIN + PAD;
-        let y = match ui.panel {
-            Panel::Setup => draw_setup(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
-            Panel::Wifi => draw_wifi(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
-            _ => draw_ask(ui, text, &mut pm, &mut areas, x0, y0, inner_w, &th),
-        };
-        let card_h = (y - MARGIN + PAD - 8.0).ceil();
-        let want = (card_h + 2.0 * MARGIN).ceil().max(1.0) as u32;
-        let done = want == total_h;
-        out = Some((pm, areas));
-        total_h = want;
-        if done {
-            break;
-        }
-    }
-    cache.last_h = total_h;
-    out.unwrap_or_else(|| (unreachable_pixmap(), Vec::new()))
-}
-
 #[allow(clippy::too_many_arguments)]
-fn draw_ask(
+pub(crate) fn draw_ask(
     ui: &Ui,
     text: &mut Text,
     pm: &mut Pixmap,
@@ -1103,66 +1010,19 @@ fn draw_ask(
     w: f32,
     th: &Theme,
 ) -> f32 {
-    let big = TextStyle::sans(17.0);
-    let label = TextStyle::mono(9.5);
-    let row = TextStyle::sans(13.0);
-    let hair = gfx::with_alpha(th.text_dim, 0.16);
-    let editing = !ui.working() && (ui.request.is_empty() || !ui.input.is_empty());
-
-    // Top line: the request (or the input field) after a small status dot.
-    let dot = match ui.phase {
-        Phase::Failed => th.bad,
-        Phase::Stopped => th.text_dim,
-        _ => th.ok,
-    };
-    gfx::circle(pm, x0 + 4.0, y + 11.5, 3.0, dot);
-    let tx = x0 + 18.0;
-    if editing {
-        let shown = if ui.input.is_empty() {
-            "Ask anything…"
-        } else {
-            ui.input.as_str()
-        };
-        let color = if ui.input.is_empty() {
-            th.text_dim
-        } else {
-            th.text
-        };
-        let h = text.draw(pm, shown, tx, y, big, color, Some(w - 18.0));
-        let cw = if ui.input.is_empty() {
-            0.0
-        } else {
-            text.measure(&ui.input, big, None).0
-        };
-        let caret_x = (tx + cw + 1.5).min(x0 + w);
-        gfx::rounded(pm, caret_x, y + 2.0, 1.5, 20.0, 0.75, th.text);
-        y += h.max(23.0);
-    } else {
-        y += text
-            .draw(pm, &ui.request, tx, y, big, th.text, Some(w - 18.0))
-            .max(23.0);
-    }
-
+    // The request or the typed text is in the bar; the sheet shows what
+    // goes with it: the apps list, or the AI's narration and plan.
+    let label = TextStyle::mono(11.0);
+    let row = TextStyle::sans(14.0);
     if ui.apps_visible() {
-        y += 14.0;
-        gfx::hline(pm, x0, y, w, hair);
-        y += 14.0;
-        text.draw(pm, "APPS", x0, y + 1.0, label, th.text_dim, None);
+        text.draw(pm, "APPS", x0, y + 1.0, label, th.ink2, None);
         y += 20.0;
         let apps = ui.apps();
         let sel = ui.app_sel.min(apps.len().saturating_sub(1));
         let row_h = 34.0;
         for (i, (_, name)) in apps.iter().enumerate() {
             if i == sel {
-                gfx::rounded(
-                    pm,
-                    x0 - 8.0,
-                    y,
-                    w + 16.0,
-                    row_h,
-                    9.0,
-                    gfx::with_alpha(th.text, 0.06),
-                );
+                gfx::rounded(pm, x0 - 8.0, y, w + 16.0, row_h, 8.0, th.hover);
             }
             // A tile with the app's initial stands in for an icon.
             let tile = 22.0;
@@ -1224,9 +1084,23 @@ fn draw_ask(
         return y;
     }
 
-    y += 14.0;
-    gfx::hline(pm, x0, y, w, hair);
-    y += 16.0;
+    // Typed text that names no app, not sent yet: say what Enter does
+    // instead of an empty narration.
+    if ui.phase == Phase::Idle && ui.narration.is_empty() && ui.plan.is_empty() {
+        text.draw(pm, "ASK", x0, y + 1.0, label, th.text_dim, None);
+        y += 20.0;
+        let who = match ui.link {
+            Link::Online { ai: Some(false) } => "the simple commands".to_string(),
+            _ => ui.model_label(),
+        };
+        let line = format!("Press enter and {who} makes a plan for it.");
+        y += text.draw(pm, &line, x0, y, row, th.text, Some(w));
+        y += 8.0;
+        let hint = "Or open an app by its name: “terminal”, “editor”, “firefox”";
+        y += text.draw(pm, hint, x0, y, TextStyle::sans(12.0), th.text_dim, Some(w));
+        return y;
+    }
+
     gfx::circle(pm, x0 + 3.0, y + 6.0, 2.5, th.ok);
     text.draw(
         pm,
@@ -1326,7 +1200,7 @@ fn draw_ask(
             .1;
         let ah = text.measure(&detail, TextStyle::mono(10.5), Some(tw)).1;
         let box_h = 14.0 + bh + 4.0 + ah + 12.0 + 28.0 + 14.0;
-        gfx::outline(pm, x0, top, w, box_h, 14.0, hair, th.field);
+        gfx::rounded(pm, x0, top, w, box_h, 14.0, th.field);
         let mut inner = top + 14.0;
         inner += text.draw(
             pm,
@@ -1353,7 +1227,7 @@ fn draw_ask(
         let deny_w = text.measure("Deny   alt d", small, None).0 + 24.0;
         let allow_x = x0 + w - 14.0 - allow_w;
         let deny_x = allow_x - 8.0 - deny_w;
-        gfx::outline(pm, deny_x, by, deny_w, 28.0, 14.0, hair, th.panel);
+        gfx::rounded(pm, deny_x, by, deny_w, 28.0, 14.0, th.hover);
         text.draw(pm, "Deny", deny_x + 12.0, by + 6.0, small, th.text, None);
         let dk = text.measure("Deny", small, None).0;
         text.draw(
@@ -1417,167 +1291,7 @@ fn draw_ask(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_wifi(
-    ui: &Ui,
-    text: &mut Text,
-    pm: &mut Pixmap,
-    areas: &mut Vec<Area>,
-    x0: f32,
-    mut y: f32,
-    w: f32,
-    th: &Theme,
-) -> f32 {
-    let v = &ui.wifi;
-    let label = TextStyle::mono(11.0);
-    y += text.draw(pm, "Wi-Fi", x0, y, TextStyle::sans(22.0), th.text, None);
-    y += 6.0;
-    let hint = if !v.state.adapter {
-        "No Wi-Fi adapter found. Wired networking connects by itself."
-    } else if v.asking {
-        "Type the password and press Enter. Esc goes back."
-    } else {
-        "↑/↓ to choose, Enter to connect, Alt+R to scan again, Esc to close."
-    };
-    y += text.draw(pm, hint, x0, y, TextStyle::sans(13.0), th.text_dim, Some(w));
-    y += 14.0;
-    if v.state.adapter && v.state.networks.is_empty() {
-        y += text.draw(
-            pm,
-            "No networks found yet…",
-            x0,
-            y,
-            TextStyle::sans(15.0),
-            th.text_dim,
-            None,
-        );
-        y += 10.0;
-    }
-    for (i, n) in v.state.networks.iter().enumerate().take(8) {
-        let selected = i == v.selected;
-        if selected {
-            gfx::rounded(pm, x0 - 8.0, y - 6.0, w + 16.0, 40.0, 10.0, th.field);
-        }
-        let bars: String = "▂▄▆█"
-            .chars()
-            .enumerate()
-            .map(|(b, c)| if b < n.bars() { c } else { '·' })
-            .collect();
-        text.draw(
-            pm,
-            &bars,
-            x0,
-            y + 2.0,
-            TextStyle::mono(13.0),
-            th.text_dim,
-            None,
-        );
-        text.draw(
-            pm,
-            &n.name,
-            x0 + 52.0,
-            y,
-            TextStyle::sans(16.0),
-            th.text,
-            Some(w - 200.0),
-        );
-        let tag = if n.connected {
-            "CONNECTED".to_string()
-        } else if n.security == "open" {
-            "OPEN".to_string()
-        } else if n.known {
-            "SAVED".to_string()
-        } else {
-            n.security.to_uppercase()
-        };
-        let tag_w = text.measure(&tag, label, None).0;
-        let color = if n.connected { th.ok } else { th.text_dim };
-        text.draw(pm, &tag, x0 + w - tag_w, y + 4.0, label, color, None);
-        areas.push(Area {
-            x: x0 - 8.0,
-            y: y - 6.0,
-            w: w + 16.0,
-            h: 40.0,
-            hit: Hit::WifiRow(i),
-        });
-        y += 40.0;
-        if selected && v.asking {
-            text.draw(pm, "PASSWORD", x0, y, label, th.text_dim, None);
-            y += 18.0;
-            gfx::rounded(pm, x0 - 2.0, y - 2.0, w + 4.0, 40.0, 11.0, th.accent);
-            gfx::rounded(pm, x0, y, w, 36.0, 10.0, th.field);
-            let masked: String = "•".repeat(v.password.chars().count());
-            text.draw(
-                pm,
-                &masked,
-                x0 + 12.0,
-                y + 9.0,
-                TextStyle::sans(15.0),
-                th.text,
-                None,
-            );
-            let cw = if masked.is_empty() {
-                0.0
-            } else {
-                text.measure(&masked, TextStyle::sans(15.0), None).0
-            };
-            gfx::rounded(pm, x0 + 13.0 + cw, y + 8.0, 2.0, 20.0, 1.0, th.accent);
-            y += 48.0;
-        }
-    }
-    if !v.state.message.is_empty() {
-        y += 6.0;
-        y += text.draw(
-            pm,
-            &v.state.message,
-            x0,
-            y,
-            TextStyle::sans(13.0),
-            th.text_dim,
-            Some(w),
-        );
-    }
-    y += 14.0;
-    let bw = 96.0;
-    let connect_x = x0 + w - bw;
-    let scan_x = connect_x - 10.0 - bw;
-    for (bx, label_text, hit, fill, color) in [
-        (x0, "Close", Hit::WifiClose, th.chip, th.text),
-        (scan_x, "Scan", Hit::WifiScan, th.chip, th.text),
-        (
-            connect_x,
-            "Connect",
-            Hit::WifiConnect,
-            th.accent,
-            Color::WHITE,
-        ),
-    ] {
-        if !v.state.adapter && hit != Hit::WifiClose {
-            continue;
-        }
-        gfx::rounded(pm, bx, y, bw, 34.0, 10.0, fill);
-        let tw = text.measure(label_text, TextStyle::sans(14.0), None).0;
-        text.draw(
-            pm,
-            label_text,
-            bx + (bw - tw) / 2.0,
-            y + 9.0,
-            TextStyle::sans(14.0),
-            color,
-            None,
-        );
-        areas.push(Area {
-            x: bx,
-            y,
-            w: bw,
-            h: 34.0,
-            hit,
-        });
-    }
-    y + 34.0
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_setup(
+pub(crate) fn draw_setup(
     ui: &Ui,
     text: &mut Text,
     pm: &mut Pixmap,
@@ -1727,49 +1441,6 @@ fn draw_setup(
     y + 34.0
 }
 
-/// The quiet status line at the bottom of the screen ("Opening …").
-pub fn draw_status(ui: &Ui, text: &mut Text) -> Pixmap {
-    let mut pm = Pixmap::new(STATUS_WIDTH, STATUS_HEIGHT).unwrap_or_else(unreachable_pixmap);
-    let Some(line) = ui.activity() else {
-        return pm; // fully transparent
-    };
-    let th = ui.theme();
-    // Quoted parts (“…”) are the step's subject: drawn stronger, like the
-    // bold keywords in the design ("Opening YouTube · searching lofi…").
-    let plain = TextStyle::sans(12.5);
-    let strong = TextStyle::sans(12.5).medium();
-    let mut parts: Vec<(String, bool)> = Vec::new();
-    for (i, seg) in line.split(['“', '”']).enumerate() {
-        if !seg.is_empty() {
-            parts.push((seg.to_string(), i % 2 == 1));
-        }
-    }
-    let max_w = STATUS_WIDTH as f32 - 80.0;
-    let widths: Vec<f32> = parts
-        .iter()
-        .map(|(t, b)| text.measure(t, if *b { strong } else { plain }, None).0)
-        .collect();
-    let tw = widths.iter().sum::<f32>().min(max_w);
-    let w = tw + 40.0;
-    let x = ((STATUS_WIDTH as f32 - w) / 2.0).round();
-    gfx::panel(&mut pm, x, 8.0, w, 28.0, 14.0, &th, 6.0);
-    gfx::circle(&mut pm, x + 15.0, 22.0, 3.0, th.accent);
-    let mut tx = x + 26.0;
-    for ((t, b), pw) in parts.iter().zip(&widths) {
-        if tx - x - 26.0 >= max_w {
-            break;
-        }
-        let (style, color) = if *b {
-            (strong, th.text)
-        } else {
-            (plain, th.text_dim)
-        };
-        text.draw(&mut pm, t, tx, 14.5, style, color, None);
-        tx += pw;
-    }
-    pm
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1805,7 +1476,7 @@ mod tests {
         let line = "search the web for wayland layer shell examples and save a note";
         let mut t = Vec::new();
         let mut argb = Vec::new();
-        let mut cache = PaletteCache::default();
+        let mut cache = crate::desk::CardCache::default();
         for round in 0..6 {
             if round > 0 {
                 for _ in 0..line.chars().count() {
@@ -1815,7 +1486,7 @@ mod tests {
             for c in line.chars() {
                 ui.key(Key::Text(c.to_string()));
                 let t0 = std::time::Instant::now();
-                let (pm, _) = draw_palette_cached(&ui, &mut text, &mut cache);
+                let (pm, _) = crate::desk::draw_card(&ui, &mut text, 1_700_000_000, &mut cache);
                 argb.resize(pm.data().len(), 0);
                 gfx::to_argb(&pm, &mut argb);
                 if round > 0 {
@@ -1827,11 +1498,11 @@ mod tests {
         let p = |q: f64| t[((t.len() - 1) as f64 * q) as usize] as f64 / 1e6;
         let t0 = std::time::Instant::now();
         for _ in 0..50 {
-            let _ = draw_topbar(&ui, &mut text, 1920, 1_700_000_000);
+            let _ = crate::desk::draw_bar(&ui, &mut text, 1_700_000_000);
         }
         let bar = t0.elapsed().as_secs_f64() * 1e3 / 50.0;
         println!(
-            "palette keypress n={} p50 {:.2} ms p90 {:.2} ms p99 {:.2} ms | topbar 1920px {:.2} ms",
+            "sheet keypress n={} p50 {:.2} ms p90 {:.2} ms p99 {:.2} ms | bar {:.2} ms",
             t.len(),
             p(0.5),
             p(0.9),
@@ -2026,24 +1697,25 @@ mod tests {
         });
         assert_eq!(ui.wifi.selected, 1);
         ui.key(Key::Escape);
-        assert_eq!(ui.panel, Panel::Ask);
+        assert_eq!(ui.panel, Panel::Hidden);
     }
 
     #[test]
-    fn wifi_chip_only_with_an_adapter() {
+    fn wifi_icon_only_with_an_adapter() {
         let mut text = Text::new();
         let mut ui = Ui::new();
-        let (_, areas) = draw_topbar(&ui, &mut text, 1280, 0);
+        let (_, areas) = crate::desk::draw_bar(&ui, &mut text, 0);
         assert!(!areas.iter().any(|a| a.hit == Hit::Wifi));
         ui.set_wifi(WifiState {
             adapter: true,
             networks: vec![net("Home", "psk", true)],
             message: String::new(),
         });
-        let (_, areas) = draw_topbar(&ui, &mut text, 1280, 0);
+        let (_, areas) = crate::desk::draw_bar(&ui, &mut text, 0);
         assert!(areas.iter().any(|a| a.hit == Hit::Wifi));
         ui.panel = Panel::Wifi;
-        let (pm, areas) = draw_palette(&ui, &mut text);
+        let mut cache = crate::desk::CardCache::default();
+        let (pm, areas) = crate::desk::draw_card(&ui, &mut text, 0, &mut cache);
         assert!(pm.height() > 100);
         assert!(areas.iter().any(|a| a.hit == Hit::WifiRow(0)));
     }
@@ -2094,17 +1766,17 @@ mod tests {
         let mut text = Text::new();
         let mut ui = Ui::new();
         ui.link = Link::Online { ai: Some(false) };
-        let (pm, areas) = draw_topbar(&ui, &mut text, 1280, 0);
-        assert_eq!(pm.width(), 1280);
-        assert!(areas.iter().any(|a| a.hit == Hit::Ask));
+        let (pm, areas) = crate::desk::draw_bar(&ui, &mut text, 0);
+        assert_eq!((pm.width(), pm.height()), crate::desk::BAR_SURFACE);
         let ask = areas.iter().find(|a| a.hit == Hit::Ask).unwrap();
         assert_eq!(
-            hit_test(&areas, (ask.x + 2.0) as f64, (ask.y + 2.0) as f64),
+            area_at(&areas, ask.x + 2.0, ask.y + 2.0).map(|a| a.hit),
             Some(Hit::Ask)
         );
 
+        let mut cache = crate::desk::CardCache::default();
         ui.toggle_palette();
-        let (p1, _) = draw_palette(&ui, &mut text);
+        let (p1, _) = crate::desk::draw_card(&ui, &mut text, 0, &mut cache);
         typed(&mut ui, "do it");
         ui.key(Key::Enter);
         ui.started(Ok("t".into()));
@@ -2122,19 +1794,19 @@ mod tests {
                     .collect(),
             },
         ));
-        let (p2, _) = draw_palette(&ui, &mut text);
-        assert!(p2.height() > p1.height(), "plan makes the card taller");
-        let (_, bar) = draw_topbar(&ui, &mut text, 1280, 0);
+        let (p2, _) = crate::desk::draw_card(&ui, &mut text, 0, &mut cache);
+        assert!(p2.height() > p1.height(), "plan makes the sheet taller");
+        let (_, bar) = crate::desk::draw_bar(&ui, &mut text, 0);
         assert!(
             bar.iter().any(|a| a.hit == Hit::Stop),
-            "working pill has stop"
+            "working bar has stop"
         );
 
         ui.open_setup();
-        let (_, areas) = draw_palette(&ui, &mut text);
+        let (_, areas) = crate::desk::draw_card(&ui, &mut text, 0, &mut cache);
         assert!(areas.iter().any(|a| a.hit == Hit::SetupSave));
-        let status = draw_status(&ui, &mut text);
-        assert_eq!(status.width(), STATUS_WIDTH);
+        let (pill, _) = crate::desk::draw_pill(&ui, &mut text);
+        assert_eq!(pill.height(), 72);
     }
 }
 
@@ -2147,30 +1819,47 @@ mod preview {
     use protocol::Step;
     use serde_json::json;
 
+    /// Paint the desktop as the compositor would stack it: backdrop, the
+    /// bar at the bottom centre, the AI pill top-right, and the open card
+    /// (the sheet above the bar, a tray menu above its icon, the AI menu
+    /// under the pill).
     fn compose(ui: &Ui, text: &mut Text, name: &str) {
-        let (w, h) = (1280u32, 800u32);
-        let Some(mut screen) = gfx::backdrop(w, h, ui.dark) else {
+        use crate::desk;
+        let (w, h) = (1280i32, 800i32);
+        let t = desk::days_from_civil(2026, 12, 18) as u64 * 86_400 + 9 * 3600 + 41 * 60;
+        let Some(mut screen) = gfx::backdrop(w as u32, h as u32, ui.dark) else {
             return;
         };
         let paint = tiny_skia::PixmapPaint::default();
         let id = tiny_skia::Transform::identity();
-        let (bar, _) = draw_topbar(ui, text, w, 1_792_607_400);
-        screen.draw_pixmap(0, 0, bar.as_ref(), &paint, id, None);
+        let (bar, areas) = desk::draw_bar(ui, text, t);
+        let bx = (w - bar.width() as i32) / 2;
+        let by = h - bar.height() as i32;
+        screen.draw_pixmap(bx, by, bar.as_ref(), &paint, id, None);
+        let (pill, _) = desk::draw_pill(ui, text);
+        screen.draw_pixmap(w - pill.width() as i32, 0, pill.as_ref(), &paint, id, None);
         if ui.panel != Panel::Hidden {
-            let (p, _) = draw_palette(ui, text);
-            let x = (w as i32 - p.width() as i32) / 2;
-            let y = (h as i32 - p.height() as i32) / 2;
-            screen.draw_pixmap(x, y, p.as_ref(), &paint, id, None);
+            let mut cache = desk::CardCache::default();
+            let (card, _) = desk::draw_card(ui, text, t, &mut cache);
+            let (cw, ch) = (card.width() as i32, card.height() as i32);
+            let (x, y) = match ui.panel {
+                Panel::Ask | Panel::Setup => ((w - cw) / 2, h - desk::CARD_MARGIN_BOTTOM - ch),
+                Panel::Ai => (w - cw, desk::AI_MENU_MARGIN_TOP),
+                p => {
+                    let hit = p.tray_hit().unwrap_or(Hit::Clock);
+                    let centre = bx as f32 + desk::tray_centre(&areas, hit).unwrap_or(0.0);
+                    let cw_ = desk::card_width(p);
+                    let card_x = (centre - cw_ / 2.0)
+                        .min(w as f32 - desk::EDGE - cw_)
+                        .max(desk::EDGE);
+                    (
+                        (card_x - desk::PAD_SIDE).round() as i32,
+                        h - desk::CARD_MARGIN_BOTTOM - ch,
+                    )
+                }
+            };
+            screen.draw_pixmap(x, y, card.as_ref(), &paint, id, None);
         }
-        let st = draw_status(ui, text);
-        screen.draw_pixmap(
-            (w as i32 - st.width() as i32) / 2,
-            h as i32 - st.height() as i32 - 12,
-            st.as_ref(),
-            &paint,
-            id,
-            None,
-        );
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/preview");
         let _ = std::fs::create_dir_all(&dir);
         let _ = screen.save_png(dir.join(format!("{name}.png")));
@@ -2251,6 +1940,53 @@ mod preview {
             },
         ));
         compose(&ui, &mut text, "5-approval");
+        // Tray menus and the AI menu, day and night.
+        let mut ui = Ui::new();
+        ui.link = Link::Online { ai: Some(true) };
+        ui.model = Some(BUILTIN_MODEL.into());
+        ui.sys.sound = Some(crate::sys::Sound {
+            level: 0.6,
+            muted: false,
+        });
+        ui.set_wifi(WifiState {
+            adapter: true,
+            networks: vec![
+                crate::wifi::Network {
+                    path: "/net/0/Home_psk".into(),
+                    name: "Home".into(),
+                    security: "psk".into(),
+                    signal: -4500,
+                    connected: true,
+                    known: true,
+                },
+                crate::wifi::Network {
+                    path: "/net/0/Cafe_open".into(),
+                    name: "Cafe".into(),
+                    security: "open".into(),
+                    signal: -7000,
+                    connected: false,
+                    known: false,
+                },
+            ],
+            message: String::new(),
+        });
+        for dark in [false, true] {
+            ui.dark = dark;
+            let tag = if dark { "night" } else { "day" };
+            ui.panel = Panel::Hidden;
+            compose(&ui, &mut text, &format!("6-{tag}-desktop"));
+            for (p, n) in [
+                (Panel::Ask, "sheet"),
+                (Panel::Wifi, "wifi"),
+                (Panel::Sound, "sound"),
+                (Panel::Ai, "ai"),
+                (Panel::Theme, "theme"),
+                (Panel::Calendar, "calendar"),
+            ] {
+                ui.panel = p;
+                compose(&ui, &mut text, &format!("6-{tag}-{n}"));
+            }
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 Used by tests/boot, tests/injection and tests/latency. Only the *test* image
 has the root shell on ttyS0 that this relies on.
 """
+import json
 import os
 import re
 import socket
@@ -31,6 +32,7 @@ class VM:
         os.makedirs(self.dir, exist_ok=True)
         self.serial_path = os.path.join(self.dir, "serial.sock")
         self.monitor_path = os.path.join(self.dir, "monitor.sock")
+        self.qmp_path = os.path.join(self.dir, "qmp.sock")
         self.log_path = os.path.join(log_dir or os.path.join(REPO, "logs"), f"serial-{name}.log")
         self.hostfwd = hostfwd
         self.snapshot = snapshot
@@ -40,10 +42,10 @@ class VM:
         self.t0 = None
 
     def start(self):
-        for p in (self.serial_path, self.monitor_path):
+        for p in (self.serial_path, self.monitor_path, self.qmp_path):
             if os.path.exists(p):
                 os.unlink(p)
-        env = dict(os.environ, SERIAL="unix:" + self.serial_path, MONITOR=self.monitor_path,
+        env = dict(os.environ, SERIAL="unix:" + self.serial_path, MONITOR=self.monitor_path, QMP=self.qmp_path,
                    SNAPSHOT="1" if self.snapshot else "0", HOSTFWD=self.hostfwd, DISK_IF=self.disk_if)
         self.t0 = time.monotonic()
         self.proc = subprocess.Popen([os.path.join(REPO, "scripts", "22-run-qemu.sh"), self.image],
@@ -119,6 +121,43 @@ class VM:
             out = b""
         s.close()
         return out.decode(errors="replace")
+
+    def qmp(self, execute, arguments=None):
+        """One QMP command; returns the parsed reply."""
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(self.qmp_path)
+        f = s.makefile("rwb")
+
+        def call(msg):
+            f.write((json.dumps(msg) + "\n").encode())
+            f.flush()
+            while True:
+                r = json.loads(f.readline())
+                if "return" in r or "error" in r:
+                    return r
+
+        json.loads(f.readline())  # greeting
+        call({"execute": "qmp_capabilities"})
+        msg = {"execute": execute}
+        if arguments is not None:
+            msg["arguments"] = arguments
+        r = call(msg)
+        s.close()
+        return r
+
+    def pointer(self, x, y, w=1280, h=800):
+        """Move the absolute pointer (the virtio tablet) to screen pixel (x, y).
+        Absolute axes run 0..32767 across the screen. HMP's mouse_move sends
+        relative motion, which goes to the PS/2 mouse and gets accelerated."""
+        ax = round(x * 32767 / (w - 1))
+        ay = round(y * 32767 / (h - 1))
+        return self.qmp("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": ax}},
+            {"type": "abs", "data": {"axis": "y", "value": ay}}]})
+
+    def button(self, down, name="left"):
+        return self.qmp("input-send-event", {"events": [
+            {"type": "btn", "data": {"button": name, "down": down}}]})
 
     def screenshot(self, png_path):
         """Screen dump through the monitor, saved as PNG. Returns the number

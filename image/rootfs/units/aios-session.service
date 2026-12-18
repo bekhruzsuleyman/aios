@@ -19,7 +19,7 @@ StandardOutput=journal
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
-Environment=XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots
+Environment=XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots LANG=C.UTF-8
 ExecStart=/usr/bin/labwc -C /etc/aios/labwc -s /usr/libexec/aios/session-start
 Restart=always
 RestartSec=1

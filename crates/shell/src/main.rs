@@ -5,11 +5,16 @@
 //!   aios-shell --show-palette     open the palette (and give it keyboard focus)
 
 mod app;
+mod desk;
 mod gfx;
+mod icons;
 mod launcher;
+mod svg;
+mod sys;
 mod text;
 mod ui;
 mod wifi;
+mod wm;
 
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::io::{Read, Write};
