@@ -95,6 +95,11 @@ impl Launcher {
 
     pub fn launch(&self, req: &LaunchRequest) -> Result<u32, String> {
         validate(req)?;
+        // bwrap itself would start fine and the app would die unseen inside
+        // it, so check first and say so.
+        if !Path::new(req.app.program()).exists() {
+            return Err(req.app.missing_message());
+        }
         let scratch = self.home.join(".apps").join(req.app.id());
         std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let argv = sandbox_argv(

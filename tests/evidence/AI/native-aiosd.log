@@ -1,27 +1,26 @@
 aiosd: sandbox: landlock fully_enforced, seccomp on
 aiosd: listening on /tmp/aios-native-xdg/aios/agent.sock and /tmp/aios-native-xdg/aios/approve.sock (uids [0])
-task 15f9a697-b945-4aca-9492-9e7adca9362a timeline:
+task 211a14a5-5f77-408a-8a7a-d39711a002a7 timeline:
 stage                        ms      cum ms
-router                    0.001       0.001
-ai.first_byte          4021.195    4021.196
-ai.stream              6649.031   10670.227
-ai.plan                6649.152   17319.379
-broker.decide             0.098   17319.477
-action:notes.create       0.035   17319.512
+router                    0.003       0.003
+ai.tokenize               0.146       0.149
+ai.completion          1176.935    1177.085
+ai.tokens                 0.000    1177.085
+ai.plan                1199.429    2376.514
+broker.decide             0.198    2376.712
+action:notes.create       0.086    2376.798
 
-task cd7ad621-fa9e-4665-ae53-21094aa65e2d timeline:
+task 27572ab3-7184-4883-a601-f5449318a64d timeline:
 stage                  ms      cum ms
-router              0.001       0.001
-ai.first_byte     313.356     313.357
-ai.stream         898.587    1211.945
-ai.plan           898.700    2110.644
+router              0.002       0.002
+ai.tokenize         0.070       0.072
+ai.completion     479.990     480.062
+ai.tokens           0.000     480.062
+ai.plan           480.115     960.176
 
-task 7943fbdf-74cf-4c14-8a69-e56469ee5545 timeline:
+task bb517ee1-0591-40b4-bbb1-7be3e8813dd1 timeline:
 stage                      ms      cum ms
-router                  0.001       0.001
-ai.first_byte         363.257     363.258
-ai.stream            2249.136    2612.395
-ai.plan              2249.243    4861.638
-broker.decide           0.073    4861.711
-action:web.search       0.087    4861.798
+router                  0.006       0.006
+broker.decide           0.033       0.039
+action:web.search       0.046       0.085
 

@@ -23,3 +23,9 @@ default = "ask"
 endpoint   = "http://127.0.0.1:8180/v1"
 model      = "aios-local"
 timeout_ms = 300000                      # CPU inference on small machines
+# The built-in model is Alethic SFT-4 (302M parameters, Q8_0), which speaks
+# its own text protocol: aiosd tokenizes the prompt with this vocabulary and
+# calls llama-server's /completion. To run a Qwen3 or other chat model here
+# instead, set dialect = "openai" and remove vocab.
+dialect    = "alethic"
+vocab      = "/usr/share/aios/models/default.vocab.json"

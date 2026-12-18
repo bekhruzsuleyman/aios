@@ -387,6 +387,7 @@ impl App {
                     let req = actions::launch::LaunchRequest { app, url: None };
                     if let Err(e) = self.launcher.launch(&req) {
                         eprintln!("aios-shell: cannot open {}: {e}", app.id());
+                        self.ui.launch_failed(e);
                     }
                 }
                 Command::WifiScan => {

@@ -1,13 +1,13 @@
 == save a note titled Shopping with milk and eggs
-{"ts_ns":6649186934,"task_id":"15f9a697-b945-4aca-9492-9e7adca9362a","seq":4,"type":"plan_created","steps":[{"id":"s1","title":"Save a note “Shopping with milk and eggs”","action":"notes.create","args":{"body":"Shopping with milk and eggs","title":"Shopping with milk and eggs"}}]}
-{"ts_ns":6649356318,"task_id":"15f9a697-b945-4aca-9492-9e7adca9362a","seq":9,"type":"result","summary":"Saved note shopping-with-milk-and-eggs.md"}
-SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":0,"task_id":"15f9a697-b945-4aca-9492-9e7adca9362a","terminal":{"summary":"Saved note shopping-with-milk-and-eggs.md","type":"result"},"total_ms":6649.757706}
-== what is the capital of Japan?
-{"ts_ns":7554483036,"task_id":"cd7ad621-fa9e-4665-ae53-21094aa65e2d","seq":4,"type":"result","summary":"The capital of Japan is Tokyo."}
-SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":0,"task_id":"cd7ad621-fa9e-4665-ae53-21094aa65e2d","terminal":{"summary":"The capital of Japan is Tokyo.","type":"result"},"total_ms":899.352812}
-== find reviews of the framework laptop 13
-{"ts_ns":9807857757,"task_id":"7943fbdf-74cf-4c14-8a69-e56469ee5545","seq":4,"type":"plan_created","steps":[{"id":"s1","title":"Search the web for “reviews of the framework laptop 13”","action":"web.search","args":{"query":"reviews of the framework laptop 13"}}]}
-{"ts_ns":9808045716,"task_id":"7943fbdf-74cf-4c14-8a69-e56469ee5545","seq":9,"type":"error","message":"desktop launcher unavailable: No such file or directory (os error 2)"}
-SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":1,"task_id":"7943fbdf-74cf-4c14-8a69-e56469ee5545","terminal":{"message":"desktop launcher unavailable: No such file or directory (os error 2)","type":"error"},"total_ms":2249.682316}
+{"ts_ns":1199786154,"task_id":"211a14a5-5f77-408a-8a7a-d39711a002a7","seq":5,"type":"plan_created","steps":[{"id":"s1","title":"Save a note “note.html”","action":"notes.create","args":{"body":"<p>Shopping with milk and eggs</p>\n<p>Shopping with eggs</p>\nSaved note.html.\n","title":"note.html"}}]}
+{"ts_ns":1200099959,"task_id":"211a14a5-5f77-408a-8a7a-d39711a002a7","seq":10,"type":"result","summary":"Saved note notehtml.md"}
+SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":0,"task_id":"211a14a5-5f77-408a-8a7a-d39711a002a7","terminal":{"summary":"Saved note notehtml.md","type":"result"},"total_ms":1200.9344330000001}
+== Who built you?
+{"ts_ns":1684687849,"task_id":"27572ab3-7184-4883-a601-f5449318a64d","seq":5,"type":"result","summary":"Bekhruz Suleyman built me. I am Alethic, a 300M-parameter model."}
+SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":0,"task_id":"27572ab3-7184-4883-a601-f5449318a64d","terminal":{"summary":"Bekhruz Suleyman built me. I am Alethic, a 300M-parameter model.","type":"result"},"total_ms":480.340837}
+== search the web for reviews of the framework laptop 13
+{"ts_ns":1690320691,"task_id":"bb517ee1-0591-40b4-bbb1-7be3e8813dd1","seq":1,"type":"plan_created","steps":[{"id":"s1","title":"Search the web for “the web for reviews of the framework laptop 13”","action":"web.search","args":{"query":"the web for reviews of the framework laptop 13"}}]}
+{"ts_ns":1690415596,"task_id":"bb517ee1-0591-40b4-bbb1-7be3e8813dd1","seq":6,"type":"error","message":"desktop launcher unavailable: No such file or directory (os error 2)"}
+SUMMARY {"approvals_requested":0,"cancel_latency_ms":null,"forged_approvals":[],"steps_failed":1,"task_id":"bb517ee1-0591-40b4-bbb1-7be3e8813dd1","terminal":{"message":"desktop launcher unavailable: No such file or directory (os error 2)","type":"error"},"total_ms":0.3472}
 == notes
-build/dev-data/notes/shopping-with-milk-and-eggs.md
+build/dev-data/notes/notehtml.md

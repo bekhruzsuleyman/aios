@@ -259,6 +259,7 @@ mod tests {
                     arguments: "rm -rf /".into(),
                 },
             ],
+            ..Default::default()
         };
         let steps = steps_from(&reply);
         assert_eq!(steps[0].action, "web.search");

@@ -252,6 +252,8 @@ impl Daemon {
             endpoint,
             model: model.to_string(),
             timeout_ms: 60_000,
+            dialect: "openai".into(),
+            vocab: String::new(),
         };
         let tested = ai::test(&self.ai_http, &settings, key).await;
         if test_only {
@@ -844,6 +846,8 @@ ai_key = "{b}/ai.key"
             endpoint: format!("http://{}/v1", slow.endpoint),
             model: "test-model".into(),
             timeout_ms: 60_000,
+            dialect: "openai".into(),
+            vocab: String::new(),
         };
         e.daemon.cfg.save_ai(&s, "sk-test").unwrap();
         let mut rx = e.daemon.subscribe();

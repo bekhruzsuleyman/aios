@@ -125,3 +125,106 @@ Before, `"  Shell.Exec"` did not match `shell.` and fell through to
 *unknown action* (an approval card) instead of a flat refusal. No handler
 would run it, so this is a second wall, not a hole. Now the name is trimmed
 and lower-cased before the check.
+
+## 8. Unigram tokenizer: the best split by Viterbi
+
+SFT-4's tokenizer is a SentencePiece **Unigram** model: 50,000 pieces, each
+with a score $s(p) = \log P(p)$. A text is split into the pieces whose
+scores add up highest:
+
+$$\text{split}(x) = \arg\max_{p_1 \dots p_k = x} \sum_{i=1}^{k} s(p_i)$$
+
+Viterbi does it in one pass left to right: `best[j]` is the best total for
+the first $j$ characters, and each piece that ends at $j$ is tried.
+
+```
+text:   ▁ w o r l d
+best:   0 . . . . . .
+         \___▁world___/   s = -9.1  -> best[6] = -9.1   (one piece wins)
+         \_▁w_/\_or_/\_ld_/ s = -4.0 -5.2 -4.8 = -14.0
+```
+
+$$\text{best}[j] = \max_{i<j,\ x[i..j] \in V} \big(\text{best}[i] + s(x[i..j])\big)$$
+
+Cost: $O(n \cdot L)$ for $n$ characters and longest piece $L$. Why aiosd has
+its own (`crates/aiosd/src/spm.rs`): llama.cpp's built-in SentencePiece
+code splits `world` as `w/or/ld`, so the model would see token ids it was
+never trained on. Ours matched Google's `sentencepiece` on **2290 / 2290**
+texts (478,533 tokens). One mismatch remained until the scores were stored
+at full `f32` precision: two splits tied at 6 decimals.
+
+## 9. Byte fallback
+
+A character with no piece (an emoji, a rare script) is not lost: it is
+written as its UTF-8 bytes, each a piece `<0xAB>`.
+
+```
+"é" not in vocab ->  UTF-8  C3 A9  ->  <0xC3> <0xA9>
+```
+
+So every string maps to tokens, and $256$ byte pieces cover everything the
+other $49,744$ do not.
+
+## 10. RoPE halves vs pairs (the q/k permute)
+
+RoPE rotates each query/key vector by an angle that grows with position
+$m$: $\theta_i = 10000^{-2i/d}$, pair $i$ turned by $m\theta_i$.
+
+$$\begin{pmatrix} x'_a \\ x'_b \end{pmatrix} =
+\begin{pmatrix} \cos m\theta_i & -\sin m\theta_i \\ \sin m\theta_i & \cos m\theta_i \end{pmatrix}
+\begin{pmatrix} x_a \\ x_b \end{pmatrix}$$
+
+Which two numbers form "pair $i$" differs:
+
+```
+SFT-4 (halves):   a = x[i],   b = x[i + 32]      x0..x31 | x32..x63
+llama.cpp (pairs): a = x[2i], b = x[2i + 1]       (x0 x1)(x2 x3)...
+```
+
+Same maths, different layout. The converter (`tools/sft4/convert_sft4.py`,
+`permute`) reorders the rows of $W_q$ and $W_k$ once, so llama.cpp's pairs
+are SFT-4's halves. Check: the GGUF and a numpy copy of SFT-4's PyTorch
+code wrote the same 24 tokens, with the same top-5 ids.
+
+## 11. Q8_0 quantization
+
+Weights go in blocks of 32. Each block keeps one scale $d$ (fp16) and 32
+signed bytes $q_j$:
+
+$$d = \frac{\max_j |w_j|}{127}, \qquad q_j = \text{round}(w_j / d), \qquad \hat w_j = d \cdot q_j$$
+
+Bits per weight: $(32 \cdot 8 + 16) / 32 = 8.5$, against 32 for fp32.
+
+| file | size | same answer as fp32 (10 prompts, 120 tokens) | gen tok/s (host, 4 threads) |
+|---|---|---|---|
+| fp32 | 1,212 MB | 10 / 10 | 33.7 |
+| Q8_0 | 323 MB | 9 / 10 | 58.3 |
+| Q4_K_M | 194 MB | 4 / 10 | 76.2 |
+
+Q8_0 is shipped: $3.75\times$ smaller and $1.7\times$ faster, and it nearly
+never changes a greedy answer. Q4_K_M changed 6 of 10.
+
+## 12. Two dialects in one agent
+
+aiosd's planner speaks OpenAI chat JSON (`ai.rs`). SFT-4 was trained on
+plain text:
+
+```
+<user>\nRead notes.txt\n</user>\n<assistant>\n
+<call> read(notes.txt, 1-100) </call>\n          <- model
+<result>\n1 Buy milk\n</result>\n               <- aiosd
+notes.txt has 1 line: "Buy milk".\n</assistant> <- model
+```
+
+`alethic.rs` sits between them: `render` turns messages into this text,
+`parse` turns the first `<call>` back into a tool call, and every call goes
+through the same broker as before:
+
+| SFT-4 call | aiosd action | broker |
+|---|---|---|
+| `search(q, wikipedia)` | `web.search {query: q}` | allowed |
+| `read(path, a-b)` | `fs.read {path}` | allowed in read roots |
+| `write(name)` + body | `notes.create {title, body}` | allowed |
+| `shell(cmd)` | `shell.exec` | never |
+
+`[ai] dialect = "alethic"` picks it; any other model keeps `openai`.

@@ -88,3 +88,41 @@ Not in this image: Firefox, the Instrument Serif font and a built-in model
 (fetched by hand, docs/DOWNLOADS.md; huggingface.co is blocked here), and the
 patched labwc (its build packages are not in `01-install-tools.sh`). So T5's
 browser step fails in this image, as expected.
+
+## Built-in AI: SFT-4 (Dec 18, branch `refine`)
+
+The image now ships Bekhruz's own model, `alethic-300m/runs/sft4` (302.9 M params,
+Llama-shaped, GQA $16_q/4_{kv}$, 24 layers, vocab 50 000, ctx 4096), as
+`alethic-sft4-q8_0.gguf` (323 MB). `scripts/14-model-sft4.sh` downloads and converts it.
+
+```
+Ask box ─► aiosd ─► alethic.rs: render <user>…</user><assistant>
+                     spm.rs: SentencePiece Unigram ─► token ids
+                   ─► llama-server /completion (ids in, text out)
+                   ◄─ parse <call> kind(args) </call> ─► broker tools
+```
+
+- Tokenizer: aiosd tokenizes the prompt itself (Viterbi over the Unigram vocab, byte
+  fallback), because llama.cpp's SPM path splits text differently.
+  Check: 2290/2290 real texts, 478 533 tokens, identical to SentencePiece.
+- Conversion: q/k permuted for llama.cpp's RoPE layout; GGUF greedy output matches the
+  PyTorch reference token for token on the first 24 tokens.
+- Dialect switch: `[ai] dialect = "alethic"` in `config/aios.toml`; `"openai"` keeps the
+  old tool-call path.
+
+| measure | value | where |
+|---|---|---|
+| llama-server RSS | 435 MB | 3 GB TCG VM, `tests/evidence/AI/sft4-vm.json` |
+| aiosd RSS | 12.4 MB | same |
+| OS used after boot (no model load) | ~300 MB of 2912 MB | same |
+| model ready after boot | 29.1 s | same (TCG) |
+| generation | 2.6 tok/s TCG, ~58 tok/s host (4 threads) | same; host llama-server timings |
+| "Who built you?" through aiosd | 14.5 s TCG, 0.49 s host | VM test, `image_ai_native.sh` |
+
+Known weak spots of the model (not the OS): note titles come out as `note.html`,
+"find reviews of …" picks `shell` (refused by the broker) instead of `search`.
+
+Also fixed: the Ask box opens empty every time (`ask-1-typed.png` → `ask-2-reopened.png`),
+and opening an app that isn't in the image says "Firefox is not installed in this build of
+Alethic OS." instead of doing nothing. Firefox itself waits on `packages.mozilla.org`,
+which this build machine cannot reach.

@@ -1,0 +1,31 @@
+{
+ "accel": "tcg (emulated)",
+ "mem": "3G",
+ "smp": "4",
+ "llm_ready_s": 29.1,
+ "free_after_boot": "Mem:            2912         301        2131          32         559        2611",
+ "raw_answer": "Bekhruz Suleyman built me. I am Alethic, a 300M-parameter model.\n",
+ "prompt_tok_s": 3.5,
+ "gen_tok_s": 2.6,
+ "llama_rss_mb": 435.3,
+ "aiosd": [
+  {
+   "ask": "Who built you?",
+   "s": 14.5,
+   "out": "SUMMARY {\"approvals_requested\":0,\"cancel_latency_ms\":null,\"forged_approvals\":[],\"steps_failed\":0,\"task_id\":\"3ba8a0d8-2214-4d57-a989-d17d42390fca\",\"terminal\":{\"summary\":\"Bekhruz Suleyman built me. I am Alethic, a 300M-parameter model.\",\"type\":\"result\"},\"total_ms\":14403.299124000001}"
+  },
+  {
+   "ask": "Read notes.txt",
+   "s": 0.2,
+   "out": "{\"ts_ns\":14620895132,\"task_id\":\"1d35fdf4-580c-4766-9d7f-21aec9bbd171\",\"seq\":1,\"type\":\"plan_created\",\"steps\":[{\"id\":\"s1\",\"title\":\"Read notes.txt\",\"action\":\"fs.read\",\"args\":{\"path\":\"notes.txt\"}}]}\nSUMMARY {\"approvals_requested\":0,\"cancel_latency_ms\":null,\"forged_approvals\":[],\"steps_failed\":1,\"task_id\":\"1d35fdf4-580c-4766-9d7f-21aec9bbd171\",\"terminal\":{\"message\":\"cannot open notes.txt: No such file or directory (os error 2)\",\"type\":\"error\"},\"total_ms\":62.50585}"
+  },
+  {
+   "ask": "search wikipedia for the Aral Sea",
+   "s": 0.1,
+   "out": "{\"ts_ns\":14751042441,\"task_id\":\"e94942ee-e8bc-45d9-8eba-751850c1347b\",\"seq\":1,\"type\":\"plan_created\",\"steps\":[{\"id\":\"s1\",\"title\":\"Search the web for \u201cwikipedia for the Aral Sea\u201d\",\"action\":\"web.search\",\"args\":{\"query\":\"wikipedia for the Aral Sea\"}}]}\nSUMMARY {\"approvals_requested\":0,\"cancel_latency_ms\":null,\"forged_approvals\":[],\"steps_failed\":1,\"task_id\":\"e94942ee-e8bc-45d9-8eba-751850c1347b\",\"terminal\":{\"message\":\"Firefox is not installed in this build of Alethic OS.\",\"type\":\"error\"},\"total_ms\":28.039966}"
+  }
+ ],
+ "aiosd_rss_mb": 12.4,
+ "llama_rss_after_mb": 435.4,
+ "free_after_runs": "Mem:            2912         288        2141          32         562        2624"
+}

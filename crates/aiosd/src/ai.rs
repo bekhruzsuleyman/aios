@@ -81,12 +81,18 @@ pub struct ToolCall {
 pub struct Reply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
+    /// The model's own text, for dialects that need it back verbatim
+    /// (`alethic`). Empty for OpenAI endpoints.
+    pub raw: String,
 }
 
 impl Reply {
     /// The assistant message to send back in a follow-up request.
     pub fn message(&self) -> Value {
         let mut m = json!({"role": "assistant", "content": self.text});
+        if !self.raw.is_empty() {
+            m[crate::alethic::RAW_KEY] = json!(self.raw);
+        }
         if !self.tool_calls.is_empty() {
             m["tool_calls"] = self
                 .tool_calls
@@ -217,6 +223,11 @@ pub async fn chat(
     with_tools: bool,
     tracer: &Tracer,
 ) -> Result<Reply, String> {
+    if s.dialect == "alethic" {
+        // SFT-4 has no tool list to offer; it knows its calls from training.
+        let _ = with_tools;
+        return crate::alethic::chat(http, s, messages, tracer).await;
+    }
     let mut body = json!({"model": s.model, "messages": messages, "stream": true});
     if with_tools {
         body["tools"] = tools();

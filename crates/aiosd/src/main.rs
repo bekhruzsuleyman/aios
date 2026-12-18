@@ -3,11 +3,13 @@
 
 mod agent;
 mod ai;
+mod alethic;
 mod config;
 mod daemon;
 mod router;
 mod sandbox;
 mod server;
+mod spm;
 
 use actions::{Context, SearchProvider};
 use broker::{AuditSink, Broker};

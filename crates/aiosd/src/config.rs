@@ -88,10 +88,23 @@ pub struct AiSettings {
     pub model: String,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// `openai` (chat completions JSON, the default) or `alethic` (the
+    /// built-in SFT-4 model's text protocol, see `alethic.rs`).
+    #[serde(default = "default_dialect", skip_serializing_if = "is_openai")]
+    pub dialect: String,
+    /// The tokenizer vocabulary (JSON) for the `alethic` dialect.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vocab: String,
 }
 
 fn default_timeout() -> u64 {
     60_000
+}
+fn default_dialect() -> String {
+    "openai".into()
+}
+fn is_openai(s: &String) -> bool {
+    s == "openai"
 }
 
 impl Config {
@@ -238,6 +251,8 @@ mod tests {
             endpoint: "https://api.example.com/v1".into(),
             model: "m".into(),
             timeout_ms: 1000,
+            dialect: "openai".into(),
+            vocab: String::new(),
         };
         cfg.save_ai(&user, "k").unwrap();
         assert_eq!(cfg.ai(), Some((user, "k".to_string())));
@@ -265,6 +280,8 @@ mod tests {
             endpoint: "http://10.0.2.2:8081/v1".into(),
             model: "m".into(),
             timeout_ms: 1000,
+            dialect: "openai".into(),
+            vocab: String::new(),
         };
         cfg.save_ai(&s, "sk-test").unwrap();
         assert_eq!(cfg.ai(), Some((s, "sk-test".to_string())));

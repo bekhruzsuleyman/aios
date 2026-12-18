@@ -40,6 +40,23 @@ impl App {
         }
     }
 
+    /// The app's name as the user sees it.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            App::Browser => "Firefox",
+            App::Editor => "Text Editor",
+            App::Terminal => "Terminal",
+        }
+    }
+
+    /// What to tell the user when this app is not in the image.
+    pub fn missing_message(self) -> String {
+        format!(
+            "{} is not installed in this build of Alethic OS.",
+            self.display_name()
+        )
+    }
+
     /// The program for this app. Fixed; see DECISIONS.md (browser choice).
     pub fn program(self) -> &'static str {
         match self {

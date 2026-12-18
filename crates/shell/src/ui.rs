@@ -303,9 +303,37 @@ impl Ui {
 
     pub fn toggle_palette(&mut self) {
         self.panel = match self.panel {
-            Panel::Hidden => Panel::Ask,
+            Panel::Hidden => {
+                self.fresh_ask();
+                Panel::Ask
+            }
             _ => Panel::Hidden,
         };
+    }
+
+    /// An app from the list could not start: show why in the Ask panel.
+    pub fn launch_failed(&mut self, message: String) {
+        self.panel = Panel::Ask;
+        self.request.clear();
+        self.plan.clear();
+        self.task_id = None;
+        self.phase = Phase::Failed;
+        self.narration = message;
+    }
+
+    /// Ask opens empty: no half-typed text from last time, and a finished
+    /// request's answer is gone. Work still running or waiting for an
+    /// approval stays on screen.
+    fn fresh_ask(&mut self) {
+        self.input.clear();
+        self.app_sel = 0;
+        if !self.working() && self.approvals.is_empty() {
+            self.request.clear();
+            self.plan.clear();
+            self.narration.clear();
+            self.task_id = None;
+            self.phase = Phase::Idle;
+        }
     }
 
     pub fn open_wifi(&mut self) -> Vec<Command> {
@@ -2209,5 +2237,27 @@ mod preview {
         }
         assert!(!ui.apps_visible());
         assert!(matches!(ui.key(Key::Enter)[0], Command::Submit(_)));
+    }
+
+    #[test]
+    fn ask_opens_empty() {
+        let mut ui = Ui::new();
+        ui.toggle_palette();
+        ui.key(Key::Text("half typed".into()));
+        ui.toggle_palette();
+        ui.toggle_palette();
+        assert_eq!(ui.input, "");
+        ui.request = "old".into();
+        ui.phase = Phase::Done;
+        ui.narration = "old answer".into();
+        ui.toggle_palette();
+        ui.toggle_palette();
+        assert_eq!((ui.request.as_str(), ui.narration.as_str()), ("", ""));
+        assert_eq!(ui.phase, Phase::Idle);
+        ui.phase = Phase::Working;
+        ui.request = "running".into();
+        ui.toggle_palette();
+        ui.toggle_palette();
+        assert_eq!(ui.request, "running");
     }
 }

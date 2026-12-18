@@ -68,7 +68,18 @@ if [ -f "$DL/models/DEFAULT" ]; then
   mkdir -p "$EXTRA/usr/share/aios/models"
   cp "$DL/models/$m" "$EXTRA/usr/share/aios/models/default.gguf"
   echo "$m" > "$EXTRA/usr/share/aios/models/default.name"
-  cp "$DL/models/LICENSE.Qwen3-upstream.txt" "$EXTRA/usr/share/aios/models/LICENSE"
+  # Beside the model: its license (<name>.LICENSE, or the Qwen3 one) and,
+  # for the Alethic dialect, its tokenizer vocabulary (<name>.vocab.json).
+  stem=${m%.gguf}
+  if [ -f "$DL/models/$stem.LICENSE" ]; then
+    cp "$DL/models/$stem.LICENSE" "$EXTRA/usr/share/aios/models/LICENSE"
+  else
+    cp "$DL/models/LICENSE.Qwen3-upstream.txt" "$EXTRA/usr/share/aios/models/LICENSE"
+  fi
+  if [ -f "$DL/models/$stem.vocab.json" ]; then
+    (cd "$DL/models" && grep " $stem.vocab.json\$" SHA256SUMS | sha256sum -c --quiet)
+    cp "$DL/models/$stem.vocab.json" "$EXTRA/usr/share/aios/models/default.vocab.json"
+  fi
   echo "including model $m"
 else
   echo "warning: no model in $DL/models; the built-in AI will not start" >&2

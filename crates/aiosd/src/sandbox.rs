@@ -57,6 +57,13 @@ fn dirs(cfg: &Config) -> (Vec<PathBuf>, Vec<PathBuf>) {
         .collect();
     ro.extend(p.read_roots.iter().cloned());
     let parent = |f: &Path| f.parent().map(Path::to_path_buf);
+    // The built-in AI's vocabulary, wherever the config puts it (it is in
+    // /usr in the image; a dev run may point elsewhere).
+    if let Some(ai) = &cfg.builtin_ai {
+        if !ai.vocab.is_empty() {
+            ro.extend(parent(Path::new(&ai.vocab)));
+        }
+    }
     let rw: Vec<PathBuf> = [
         Some(p.notes.clone()),
         parent(&p.audit),
