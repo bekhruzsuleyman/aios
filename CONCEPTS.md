@@ -228,3 +228,75 @@ through the same broker as before:
 | `shell(cmd)` | `shell.exec` | never |
 
 `[ai] dialect = "alethic"` picks it; any other model keeps `openai`.
+
+## 13. An app that downloads itself (`actions/getapp.rs`)
+
+The disk image has no Firefox. The first time you open it, the session
+fetches it from Mozilla and keeps it on the data partition:
+
+```
+product-details.mozilla.org/1.0/firefox_versions.json
+   └─ LATEST_FIREFOX_VERSION = "V"          (digits and dots only)
+archive.mozilla.org/pub/firefox/releases/V/SHA512SUMS
+   └─ line "<128 hex>  linux-x86_64/en-US/firefox-V.tar.xz"
+archive.mozilla.org/pub/firefox/releases/V/linux-x86_64/en-US/firefox-V.tar.xz
+   └─ streamed to .firefox-V.tar.xz.part, hashed while it arrives
+```
+
+Order matters: nothing is unpacked until the hash matches.
+
+## 14. SHA-512 check while streaming
+
+SHA-512 maps any file to 512 bits. Reading the download in chunks
+$c_1, c_2, \dots, c_n$, the hasher keeps a running state, so
+
+$$H(c_1 \Vert c_2 \Vert \dots \Vert c_n) = \text{finish}(\text{update}(\dots\text{update}(s_0, c_1)\dots, c_n))$$
+
+and the file is never read twice. Changing even one bit changes about half
+of the 512 output bits, so a wrong or cut-off file fails the check: the
+chance of a random file matching is $2^{-512}$.
+
+What it proves: the file is the one Mozilla listed. What it does not
+prove: that the list itself is Mozilla's. Here HTTPS to Mozilla's own host
+covers that; a PGP signature check on `SHA512SUMS` would add a second key.
+
+## 15. Safe unpacking
+
+`firefox-V.tar.xz` = tar archive inside xz compression. Each tar entry is
+checked before it is written:
+
+| entry | kept when |
+|---|---|
+| regular file | path starts `firefox/`, no `..`, not absolute |
+| directory | same |
+| symlink | target is relative and stays inside `firefox/` |
+| anything else (device, fifo, hard link) | never |
+
+It unpacks into `.staging-V`, then one `rename` makes it `firefox-V`. A
+rename inside one folder is atomic: you see either nothing or the whole
+app, never half.
+
+## 16. Side-by-side versions
+
+```
+/var/lib/aios/apps/
+  firefox-146.0/        <- previous, kept for one update
+  firefox-146.0.1/      <- current
+  firefox.current       <- "146.0.1"  (written to .tmp, then renamed)
+  firefox.checked       <- touched after each check; mtime = last check
+```
+
+An update never touches the folder in use. Once a day (mtime older than
+$24 \times 3600$ s) opening Firefox also checks quietly for a newer one.
+
+## 17. Running a downloaded app read-only
+
+The launcher's bubblewrap command gains one mount, after the empty `/var`:
+
+```
+--ro-bind /var/lib/aios/apps/firefox-V  /opt/app
+program = /opt/app/firefox
+```
+
+Firefox can read its own files but cannot change them, and it still sees
+no other part of `/var/lib/aios`.

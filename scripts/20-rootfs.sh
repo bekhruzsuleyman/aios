@@ -119,6 +119,10 @@ mkdir -p build/rootfs-test/etc/systemd/system/getty.target.wants
 ln -sf /usr/lib/systemd/system/serial-getty@.service \
   build/rootfs-test/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service
 echo "aios-test" > build/rootfs-test/etc/aios/TEST_IMAGE
+# Firefox comes from the test host (tests/boot/firefox_get_test.py serves a
+# stand-in on 10.0.2.2:8765), not from Mozilla.
+printf '%s\n' http://10.0.2.2:8765/versions.json http://10.0.2.2:8765/releases \
+  > build/rootfs-test/etc/aios/firefox-source
 # Test-only helpers (tests/testkit) go into the test tree only.
 for bin in aios-testkit-events aios-testkit-client aios-sandbox-probe; do
   if [ -x "target/release/$bin" ]; then

@@ -54,6 +54,8 @@ pub enum Msg {
     /// from an app window) if it is already open.
     ShowPalette,
     Wifi(crate::wifi::WifiState),
+    /// Progress of an app download (Firefox on first use).
+    Install(crate::launcher::InstallEvent),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +307,7 @@ impl App {
                 self.ui.toggle_palette();
             }
             Msg::Wifi(state) => self.ui.set_wifi(state),
+            Msg::Install(e) => self.ui.install_event(e),
             Msg::ShowPalette => {
                 if self.ui.panel == Panel::Hidden {
                     self.key_at = Some(Instant::now());
@@ -385,9 +388,18 @@ impl App {
                 }
                 Command::Launch(app) => {
                     let req = actions::launch::LaunchRequest { app, url: None };
-                    if let Err(e) = self.launcher.launch(&req) {
-                        eprintln!("aios-shell: cannot open {}: {e}", app.id());
-                        self.ui.launch_failed(e);
+                    match self.launcher.launch(&req) {
+                        Ok(actions::launch::Started::Pid(_)) => {}
+                        Ok(actions::launch::Started::Installing) => {
+                            self.ui
+                                .install_event(crate::launcher::InstallEvent::Progress(
+                                    "Getting Firefox: starting the download".into(),
+                                ));
+                        }
+                        Err(e) => {
+                            eprintln!("aios-shell: cannot open {}: {e}", app.id());
+                            self.ui.launch_failed(e);
+                        }
                     }
                 }
                 Command::WifiScan => {

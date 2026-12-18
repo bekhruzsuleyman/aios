@@ -71,11 +71,17 @@ fn main() -> Result<(), String> {
     launcher::drop_capabilities();
     let (tx, rx) = channel::channel();
     control_server(tx.clone())?;
-    let launcher = launcher::Launcher::from_env(
+    let mut launcher = launcher::Launcher::from_env(
         sock("AIOS_LAUNCH_SOCK", "/run/aios/launch.sock"),
         launcher::default_home(),
         runtime_dir(),
     );
+    let install_tx = std::sync::Mutex::new(tx.clone());
+    launcher.on_install(move |e| {
+        if let Ok(tx) = install_tx.lock() {
+            let _ = tx.send(app::Msg::Install(e));
+        }
+    });
     // Without the launcher, app.launch fails with a clear error in aiosd;
     // the rest of the shell still works.
     if let Err(e) = launcher.spawn() {

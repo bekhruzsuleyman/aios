@@ -66,6 +66,15 @@ impl App {
         }
     }
 
+    /// The program's file name inside a downloaded app's folder.
+    pub fn binary_name(self) -> &'static str {
+        match self {
+            App::Browser => "firefox",
+            App::Editor => "mousepad",
+            App::Terminal => "foot",
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             App::Browser => "browser",
@@ -90,7 +99,28 @@ pub struct LaunchReply {
     pub pid: Option<u32>,
     #[serde(default)]
     pub error: Option<String>,
+    /// The app is being downloaded first; it opens by itself when ready.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installing: bool,
 }
+
+/// How a launch went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    Pid(u32),
+    /// Firefox is being downloaded; the launcher opens it when it is ready.
+    Installing,
+}
+
+/// What a task says when the browser has to be downloaded first.
+pub const INSTALLING: &str =
+    "Getting Firefox first (one-time download). It opens by itself when it's ready.";
+
+/// Where apps downloaded at runtime live (the data partition).
+pub const APPS_DIR: &str = "/var/lib/aios/apps";
+
+/// Where a downloaded app's folder appears inside its sandbox.
+pub const APP_ROOT_IN_SANDBOX: &str = "/opt/app";
 
 /// Accept only absolute http(s) URLs, and only for the browser.
 pub fn validate(req: &LaunchRequest) -> Result<(), String> {
@@ -117,6 +147,9 @@ pub struct SessionPaths<'a> {
     /// The user's files (on the data partition); its USER_FOLDERS appear
     /// in every app's home. Nothing else of the data partition does.
     pub files: Option<&'a Path>,
+    /// A downloaded app's folder (e.g. apps/firefox-146.0), mounted
+    /// read-only at APP_ROOT_IN_SANDBOX; the program is run from there.
+    pub app_root: Option<&'a Path>,
 }
 
 /// The folders of the user's files that apps see in their home.
@@ -193,6 +226,13 @@ pub fn sandbox_argv(req: &LaunchRequest, s: &SessionPaths) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(root) = s.app_root {
+        v.extend([
+            "--ro-bind".into(),
+            root.to_string_lossy().into_owned(),
+            APP_ROOT_IN_SANDBOX.into(),
+        ]);
+    }
     v.extend(["--bind".into(), wl.clone(), wl]);
     v.extend(["--bind".into(), home.clone(), home.clone()]);
     if let Some(files) = s.files {
@@ -216,7 +256,10 @@ pub fn sandbox_argv(req: &LaunchRequest, s: &SessionPaths) -> Vec<String> {
     // Apps get a private session bus that lives and dies with the sandbox;
     // the user's bus (if any) is never reachable from inside.
     v.extend(["--".into(), "/usr/bin/dbus-run-session".into(), "--".into()]);
-    v.push(req.app.program().into());
+    match s.app_root {
+        Some(_) => v.push(format!("{APP_ROOT_IN_SANDBOX}/{}", req.app.binary_name())),
+        None => v.push(req.app.program().into()),
+    }
     if let Some(u) = &req.url {
         // validate() guarantees an http(s) URL, so it cannot start with '-'.
         v.push(u.clone());
@@ -224,8 +267,8 @@ pub fn sandbox_argv(req: &LaunchRequest, s: &SessionPaths) -> Vec<String> {
     v
 }
 
-/// Ask the session launcher to start an app. Returns the sandbox's pid.
-pub async fn request(socket: &Path, app: App, url: Option<&str>) -> Result<u32, String> {
+/// Ask the session launcher to start an app.
+pub async fn request(socket: &Path, app: App, url: Option<&str>) -> Result<Started, String> {
     let req = LaunchRequest {
         app,
         url: url.map(str::to_string),
@@ -248,8 +291,9 @@ pub async fn request(socket: &Path, app: App, url: Option<&str>) -> Result<u32, 
             .map_err(|e| e.to_string())?;
         let reply: LaunchReply =
             serde_json::from_str(&reply).map_err(|e| format!("launcher reply: {e}"))?;
-        match (reply.ok, reply.pid) {
-            (true, Some(pid)) => Ok(pid),
+        match (reply.ok, reply.pid, reply.installing) {
+            (true, _, true) => Ok(Started::Installing),
+            (true, Some(pid), _) => Ok(Started::Pid(pid)),
             _ => Err(reply.error.unwrap_or_else(|| "launch failed".into())),
         }
     };
@@ -305,6 +349,7 @@ mod tests {
             wayland_display: "wayland-0",
             scratch: &home,
             files: Some(Path::new("/var/lib/aios/user")),
+            app_root: None,
         };
         let req = LaunchRequest {
             app: App::Browser,
@@ -346,5 +391,35 @@ mod tests {
         let r: Result<LaunchRequest, _> =
             serde_json::from_str(r#"{"app":"browser","argv":["sh"]}"#);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn downloaded_app_runs_read_only_from_its_folder() {
+        let (rt, home) = paths();
+        let root = Path::new("/var/lib/aios/apps/firefox-146.0");
+        let s = SessionPaths {
+            runtime_dir: &rt,
+            wayland_display: "wayland-0",
+            scratch: &home,
+            files: None,
+            app_root: Some(root),
+        };
+        let req = LaunchRequest {
+            app: App::Browser,
+            url: Some("https://example.org/".into()),
+        };
+        let argv = sandbox_argv(&req, &s);
+        let i = argv
+            .iter()
+            .position(|a| a == root.to_str().unwrap())
+            .unwrap();
+        assert_eq!(argv[i - 1], "--ro-bind");
+        assert_eq!(argv[i + 1], APP_ROOT_IN_SANDBOX);
+        // After /var's tmpfs, so the bind is not hidden by it.
+        let var = argv.iter().position(|a| a == "/var").unwrap();
+        assert!(i > var);
+        let n = argv.len();
+        assert_eq!(argv[n - 2], "/opt/app/firefox");
+        assert_eq!(argv[n - 1], "https://example.org/");
     }
 }

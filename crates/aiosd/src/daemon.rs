@@ -460,6 +460,7 @@ ai_key = "{b}/ai.key"
                     ok: true,
                     pid: Some(42),
                     error: None,
+                    installing: false,
                 };
                 let mut out = serde_json::to_string(&reply).unwrap();
                 out.push('\n');

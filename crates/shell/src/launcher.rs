@@ -4,12 +4,31 @@
 //! The command line comes from `actions::launch::sandbox_argv`, built from
 //! the app id alone; every app runs inside bubblewrap.
 
-use actions::launch::{sandbox_argv, validate, LaunchReply, LaunchRequest, SessionPaths};
+use actions::getapp;
+use actions::launch::{
+    sandbox_argv, validate, App, LaunchReply, LaunchRequest, SessionPaths, Started, APPS_DIR,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// What the launcher tells the UI while it gets an app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallEvent {
+    Progress(String),
+    Done,
+    Failed(String),
+}
+
+/// One download at a time; the newest request waiting on it opens after.
+#[derive(Default)]
+struct Install {
+    running: bool,
+    waiting: Option<LaunchRequest>,
+}
 
 /// The user's files on the data partition (see tmpfiles-data.conf).
 const USER_FILES: &str = "/var/lib/aios/user";
@@ -21,6 +40,10 @@ pub struct Launcher {
     pub wayland_display: String,
     pub home: PathBuf,
     pub allowed_uids: Vec<u32>,
+    /// Where downloaded apps live (the data partition).
+    pub apps: PathBuf,
+    events: Option<Arc<dyn Fn(InstallEvent) + Send + Sync>>,
+    install: Arc<Mutex<Install>>,
 }
 
 impl Launcher {
@@ -36,6 +59,20 @@ impl Launcher {
                 .unwrap_or_else(|_| "wayland-0".into()),
             home,
             allowed_uids,
+            apps: PathBuf::from(APPS_DIR),
+            events: None,
+            install: Arc::default(),
+        }
+    }
+
+    /// Where download progress goes (the UI).
+    pub fn on_install(&mut self, f: impl Fn(InstallEvent) + Send + Sync + 'static) {
+        self.events = Some(Arc::new(f));
+    }
+
+    fn tell(&self, e: InstallEvent) {
+        if let Some(f) = &self.events {
+            f(e);
         }
     }
 
@@ -77,15 +114,23 @@ impl Launcher {
             .map_err(|e| format!("bad launch request: {e}"))
             .and_then(|req| self.launch(&req))
         {
-            Ok(pid) => LaunchReply {
+            Ok(Started::Pid(pid)) => LaunchReply {
                 ok: true,
                 pid: Some(pid),
                 error: None,
+                installing: false,
+            },
+            Ok(Started::Installing) => LaunchReply {
+                ok: true,
+                pid: None,
+                error: None,
+                installing: true,
             },
             Err(e) => LaunchReply {
                 ok: false,
                 pid: None,
                 error: Some(e),
+                installing: false,
             },
         };
         let mut out = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
@@ -93,13 +138,88 @@ impl Launcher {
         w.write_all(out.as_bytes()).map_err(|e| e.to_string())
     }
 
-    pub fn launch(&self, req: &LaunchRequest) -> Result<u32, String> {
+    pub fn launch(&self, req: &LaunchRequest) -> Result<Started, String> {
         validate(req)?;
         // bwrap itself would start fine and the app would die unseen inside
-        // it, so check first and say so.
+        // it, so check first: the image's own copy, else a downloaded one,
+        // else (Firefox only) download it now and open it when it's ready.
+        let mut root = None;
         if !Path::new(req.app.program()).exists() {
-            return Err(req.app.missing_message());
+            if req.app != App::Browser {
+                return Err(req.app.missing_message());
+            }
+            match getapp::installed_firefox(&self.apps) {
+                Some(dir) => {
+                    if getapp::update_due(&self.apps) {
+                        self.get_firefox(None);
+                    }
+                    root = Some(dir);
+                }
+                None => {
+                    self.get_firefox(Some(req.clone()));
+                    return Ok(Started::Installing);
+                }
+            }
         }
+        self.start(req, root.as_deref()).map(Started::Pid)
+    }
+
+    /// Download Firefox on a thread. With `then`, report progress and open
+    /// that request when done; without, update quietly in the background.
+    fn get_firefox(&self, then: Option<LaunchRequest>) {
+        let visible = then.is_some();
+        {
+            let Ok(mut st) = self.install.lock() else {
+                return;
+            };
+            if then.is_some() {
+                st.waiting = then;
+            }
+            if st.running {
+                return;
+            }
+            st.running = true;
+        }
+        let this = self.clone();
+        std::thread::spawn(move || {
+            let src = getapp::Source::from_system();
+            let quiet = !visible;
+            let r = getapp::install_firefox_blocking(&src, &this.apps, |p| {
+                let waiting = this.install.lock().map(|s| s.waiting.is_some());
+                if !quiet || waiting.unwrap_or(false) {
+                    this.tell(InstallEvent::Progress(p.text()));
+                }
+            });
+            let waiting = match this.install.lock() {
+                Ok(mut st) => {
+                    st.running = false;
+                    st.waiting.take()
+                }
+                Err(_) => None,
+            };
+            match r {
+                Ok(dir) => {
+                    getapp::mark_checked(&this.apps);
+                    eprintln!("aios-shell: Firefox ready in {}", dir.display());
+                    if let Some(req) = waiting {
+                        this.tell(InstallEvent::Done);
+                        if let Err(e) = this.start(&req, Some(&dir)) {
+                            this.tell(InstallEvent::Failed(e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("aios-shell: getting Firefox failed: {e}");
+                    if waiting.is_some() {
+                        this.tell(InstallEvent::Failed(format!("Couldn't get Firefox: {e}")));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Start a validated request in its sandbox.
+    fn start(&self, req: &LaunchRequest, root: Option<&Path>) -> Result<u32, String> {
         let scratch = self.home.join(".apps").join(req.app.id());
         std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let argv = sandbox_argv(
@@ -109,6 +229,7 @@ impl Launcher {
                 wayland_display: &self.wayland_display,
                 scratch: &scratch,
                 files: Some(Path::new(USER_FILES)),
+                app_root: root,
             },
         );
         let (prog, args) = argv.split_first().ok_or("empty command line")?;

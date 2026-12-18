@@ -211,6 +211,8 @@ pub struct Ui {
     pub dark: bool,
     /// Selected row of the apps list.
     pub app_sel: usize,
+    /// An app download in progress ("Getting Firefox: 34 of 82 MB (41%)").
+    pub install: Option<String>,
 }
 
 /// The apps list in the palette: the app, its name, and the words that
@@ -248,6 +250,7 @@ impl Ui {
             wifi: WifiView::default(),
             dark: false,
             app_sel: 0,
+            install: None,
         }
     }
 
@@ -312,6 +315,19 @@ impl Ui {
     }
 
     /// An app from the list could not start: show why in the Ask panel.
+    /// Progress of an app download from the launcher.
+    pub fn install_event(&mut self, e: crate::launcher::InstallEvent) {
+        use crate::launcher::InstallEvent;
+        match e {
+            InstallEvent::Progress(t) => self.install = Some(t),
+            InstallEvent::Done => self.install = None,
+            InstallEvent::Failed(msg) => {
+                self.install = None;
+                self.launch_failed(msg);
+            }
+        }
+    }
+
     pub fn launch_failed(&mut self, message: String) {
         self.panel = Panel::Ask;
         self.request.clear();
@@ -758,12 +774,26 @@ impl Ui {
 // Drawing
 // ---------------------------------------------------------------------------
 
-fn status_chip(ui: &Ui) -> (&'static str, fn(&Theme) -> Color) {
-    match ui.link {
-        Link::Offline => ("offline", |t| t.bad),
-        _ if ui.working() => ("working", |t| t.accent),
-        Link::Online { ai: Some(false) } => ("ai not connected", |t| t.warn),
-        Link::Online { .. } => ("ready", |t| t.ok),
+fn status_chip(ui: &Ui) -> (std::borrow::Cow<'static, str>, fn(&Theme) -> Color) {
+    match (&ui.link, &ui.install) {
+        (Link::Offline, _) => ("offline".into(), |t| t.bad),
+        (_, Some(p)) => (install_chip(p).into(), |t| t.accent),
+        _ if ui.working() => ("working".into(), |t| t.accent),
+        (Link::Online { ai: Some(false) }, _) => ("ai not connected".into(), |t| t.warn),
+        (Link::Online { .. }, _) => ("ready".into(), |t| t.ok),
+    }
+}
+
+/// Top-bar chip while an app downloads: "getting firefox 42%" when the
+/// progress line carries a percentage, else "getting firefox".
+fn install_chip(progress: &str) -> String {
+    let pct = progress
+        .rsplit_once('(')
+        .and_then(|(_, r)| r.strip_suffix("%)"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    match pct {
+        Some(n) => format!("getting firefox {n}%"),
+        None => "getting firefox".into(),
     }
 }
 
@@ -1175,6 +1205,10 @@ fn draw_ask(
         y += 8.0;
         let hint = "Or ask anything: “search rust news”, “note: buy milk”, “play lofi”";
         y += text.draw(pm, hint, x0, y, TextStyle::sans(12.0), th.text_dim, Some(w));
+        if let Some(p) = &ui.install {
+            y += 8.0;
+            y += text.draw(pm, p, x0, y, TextStyle::sans(12.0), th.accent, Some(w));
+        }
         let note = match ui.link {
             Link::Online { ai: Some(false) } => Some((
                 "No AI connected: only simple commands work. Alt+S connects one.",
@@ -1213,6 +1247,10 @@ fn draw_ask(
         th.text,
         Some(w),
     );
+    if let Some(p) = &ui.install {
+        y += 10.0;
+        y += text.draw(pm, p, x0, y, TextStyle::sans(12.0), th.accent, Some(w));
+    }
 
     if !ui.plan.is_empty() {
         y += 18.0;
@@ -2237,6 +2275,22 @@ mod preview {
         }
         assert!(!ui.apps_visible());
         assert!(matches!(ui.key(Key::Enter)[0], Command::Submit(_)));
+    }
+
+    #[test]
+    fn install_chip_shows_the_percentage() {
+        assert_eq!(
+            install_chip("Getting Firefox: 42 of 84 MB (50%)"),
+            "getting firefox 50%"
+        );
+        assert_eq!(
+            install_chip("Getting Firefox: unpacking"),
+            "getting firefox"
+        );
+        assert_eq!(
+            install_chip("Getting Firefox: 3 MB (x%)"),
+            "getting firefox"
+        );
     }
 
     #[test]

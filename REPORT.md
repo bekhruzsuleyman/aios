@@ -126,3 +126,28 @@ Also fixed: the Ask box opens empty every time (`ask-1-typed.png` → `ask-2-reo
 and opening an app that isn't in the image says "Firefox is not installed in this build of
 Alethic OS." instead of doing nothing. Firefox itself waits on `packages.mozilla.org`,
 which this build machine cannot reach.
+
+## Firefox downloads itself (Dec 18, branch `refine`)
+
+The image ships without Firefox. Opening it (app list, or the AI's
+`app.launch` / web-search fallback) now gets it once and opens it:
+
+```
+open Firefox ──► installed?  yes ──► bwrap … --ro-bind apps/firefox-V /opt/app ──► /opt/app/firefox
+                    │ no
+                    ▼
+   versions.json ─► SHA512SUMS ─► firefox-V.tar.xz (SHA-512 while streaming)
+                    ─► unpack (checked entries) ─► rename ─► firefox.current = V ─► open
+```
+
+| check (VM, `tests/boot/firefox_get_test.py`, stand-in Firefox) | result |
+|---|---|
+| top bar while downloading | "getting firefox 70%" |
+| 25.2 MB tar.xz: request to installed | 9.5 s |
+| requests made | versions.json, SHA512SUMS, the tar.xz (3) |
+| program ran inside bwrap from `/opt/app` (read-only) | yes |
+| second open (through the AI, after Allow) | ran, 0 new downloads |
+
+Not tested here: real Mozilla downloads (this build machine cannot reach
+mozilla.org), and real Firefox in the VM. Integrity is HTTPS to Mozilla's
+host plus the SHA-512 match; a PGP check of `SHA512SUMS` is a follow-up.

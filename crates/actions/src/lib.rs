@@ -2,6 +2,7 @@
 //! takes typed arguments, and nothing builds a command line from text.
 
 pub mod fsread;
+pub mod getapp;
 pub mod launch;
 pub mod notes;
 pub mod search;
@@ -159,17 +160,19 @@ pub struct Context {
 
 pub async fn execute(ctx: &Context, action: &Action) -> Result<Output, String> {
     match action {
-        Action::AppLaunch { app } => {
-            launch::request(&ctx.launch_socket, *app, None).await?;
-            Ok(Output::plain(format!("Opened {}", app.label())))
-        }
+        Action::AppLaunch { app } => match launch::request(&ctx.launch_socket, *app, None).await? {
+            launch::Started::Pid(_) => Ok(Output::plain(format!("Opened {}", app.label()))),
+            launch::Started::Installing => Ok(Output::plain(launch::INSTALLING)),
+        },
         Action::WebSearch { query } => match &ctx.search {
             SearchProvider::BrowserFallback => {
                 let url = search::duckduckgo_url(query);
-                launch::request(&ctx.launch_socket, launch::App::Browser, Some(&url)).await?;
-                Ok(Output::plain(format!(
-                    "Searching the web for “{query}” in the browser"
-                )))
+                match launch::request(&ctx.launch_socket, launch::App::Browser, Some(&url)).await? {
+                    launch::Started::Pid(_) => Ok(Output::plain(format!(
+                        "Searching the web for “{query}” in the browser"
+                    ))),
+                    launch::Started::Installing => Ok(Output::plain(launch::INSTALLING)),
+                }
             }
             SearchProvider::HttpJson { url } => {
                 let hits = search::http_json(&ctx.http, url, query).await?;
@@ -188,10 +191,12 @@ pub async fn execute(ctx: &Context, action: &Action) -> Result<Output, String> {
         },
         Action::MediaPlay { query } => {
             let url = search::youtube_url(query);
-            launch::request(&ctx.launch_socket, launch::App::Browser, Some(&url)).await?;
-            Ok(Output::plain(format!(
-                "Playing “{query}” on YouTube in the browser"
-            )))
+            match launch::request(&ctx.launch_socket, launch::App::Browser, Some(&url)).await? {
+                launch::Started::Pid(_) => Ok(Output::plain(format!(
+                    "Playing “{query}” on YouTube in the browser"
+                ))),
+                launch::Started::Installing => Ok(Output::plain(launch::INSTALLING)),
+            }
         }
         Action::NotesCreate { title, body } => {
             let path = notes::create(&ctx.notes_dir, title, body)?;
